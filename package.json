@@ -1,6 +1,6 @@
 {
-  "name": "seo-geo-studio",
-  "version": "0.1.0",
+  "name": "artikelin",
+  "version": "1.0.0",
   "private": true,
   "description": "Full-stack web app that generates articles with Google Gemini, scores SEO and GEO, schedules queues, and publishes to WordPress with Yoast SEO sync",
   "main": "backend/server.js",
