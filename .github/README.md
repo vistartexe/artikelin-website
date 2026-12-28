@@ -1,4 +1,6 @@
-🌐 **Language:** **English** | [Bahasa Indonesia](README-ID.md)
+🌐 **Language:**
+
+English | [Bahasa Indonesia](README-ID.md)
 
 # Artikelin — SEO & GEO Automation Studio
 
