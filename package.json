@@ -1,8 +1,8 @@
 {
-  "name": "seo-geo-studio",
+  "name": "artikelin",
   "version": "0.1.0",
   "private": true,
-  "description": "SEO & GEO Automation Studio (MVP)",
+  "description": "Full-stack web app that generates articles with Google Gemini, scores SEO and GEO, schedules queues, and publishes to WordPress with Yoast SEO sync",
   "main": "backend/server.js",
   "scripts": {
     "start": "node backend/server.js",
