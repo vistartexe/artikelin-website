@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS articles (
   wp_post_id INTEGER,
   wp_link TEXT,
   error TEXT,
+  content_fp TEXT,
+  needs_refresh INTEGER NOT NULL DEFAULT 0,
   created_at TEXT DEFAULT (datetime('now')),
   updated_at TEXT DEFAULT (datetime('now'))
 );
@@ -47,3 +49,24 @@ CREATE TABLE IF NOT EXISTS article_jobs (
   created_at TEXT DEFAULT (datetime('now')),
   updated_at TEXT DEFAULT (datetime('now'))
 );
+CREATE TABLE IF NOT EXISTS index_submissions (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  url TEXT UNIQUE NOT NULL,
+  host TEXT NOT NULL,
+  site_url TEXT NOT NULL,
+  website_id INTEGER REFERENCES websites(id) ON DELETE SET NULL,
+  article_id INTEGER REFERENCES articles(id) ON DELETE CASCADE,
+  status TEXT,
+  submit_state TEXT NOT NULL DEFAULT 'queued',
+  verdict TEXT,
+  coverage_state TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  error TEXT,
+  last_submitted_at TEXT,
+  last_checked_at TEXT,
+  last_crawl_at TEXT,
+  next_check_at TEXT,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_index_submissions_due ON index_submissions (next_check_at);

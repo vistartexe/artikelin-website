@@ -17,6 +17,7 @@ English | [Bahasa Indonesia](README-ID.md)
 - [Getting Started (Local)](#getting-started-local)
 - [Environment Variables](#environment-variables)
 - [Database Setup (SQLite & Supabase/PostgreSQL)](#database-setup-sqlite--supabasepostgresql)
+- [Auto-Indexing (IndexNow & Google Search Console)](#auto-indexing-indexnow--google-search-console)
 - [Deployment & Automated Scheduling](#deployment--automated-scheduling)
 - [Companion n8n Workflow](#companion-n8n-workflow)
 - [Security Notes](#security-notes)
@@ -31,6 +32,8 @@ English | [Bahasa Indonesia](README-ID.md)
 - **WordPress & Yoast SEO Integration:** Connects to multiple WordPress sites via REST API using Application Passwords, verifies posting permissions, pushes drafts or live posts, syncs Yoast SEO fields (focus keyword, meta title, meta description), and automatically cleans up records deleted or trashed in WordPress.
 - **Real-Time Dashboard:** Tracks connected websites, published articles, and queued jobs with live updates via Supabase Realtime (plus automatic polling fallback) and an in-app article preview drawer.
 - **Dual Database Support:** Works out of the box locally with built-in Node.js SQLite (`node:sqlite`) and scales seamlessly to PostgreSQL/Supabase when `DATABASE_URL` is configured.
+- **Auto-Indexing & Index Monitoring:** Every published article is queued for monitoring, pushed to IndexNow (Bing/Yandex) and/or has its sitemap re-submitted to Google Search Console, then periodically inspected through the URL Inspection API. Articles stuck at *Crawled – currently not indexed* are flagged as **needs refresh**.
+- **Near-Duplicate Detection:** Each article gets a 5-word shingle fingerprint compared against other articles using Jaccard similarity before publishing, so overly similar mass-generated content is stopped early.
 
 ---
 
@@ -65,6 +68,10 @@ artikelin-website/
 │   └── services/
 │       ├── geminiService.js              # Gemini API prompt & JSON generation
 │       ├── seoGeoEngine.js               # 18-point SEO & GEO scoring engine
+│       ├── similarityService.js          # Shingle fingerprint & near-duplicate detection
+│       ├── googleSearchConsole.js        # GSC URL Inspection & Sitemaps API (service account)
+│       ├── indexNowService.js            # IndexNow push client (Bing/Yandex)
+│       ├── indexMonitorService.js        # Index queue, push & periodic status checks
 │       └── wordpressService.js           # WordPress REST API & Yoast sync client
 ├── frontend/
 │   ├── index.html                        # Single-page application markup
@@ -148,6 +155,13 @@ artikelin-website/
 | `DATABASE_SSL` | Optional | Set to `false` to disable SSL when connecting to a local PostgreSQL instance. |
 | `SUPABASE_URL` | Optional | Supabase project URL for frontend Realtime updates. |
 | `SUPABASE_ANON_KEY` | Optional | Supabase anon key for frontend Realtime updates. |
+| `INDEXNOW_KEY` | Optional | IndexNow key (8–128 hex chars). Enables instant pushes to Bing/Yandex. |
+| `INDEXNOW_KEY_LOCATION` | Optional | Override the key file URL (default: `https://{host}/{key}.txt`). |
+| `GSC_SERVICE_ACCOUNT_JSON` | Optional | Full service account JSON on one line (or base64). Alternative: `GSC_CLIENT_EMAIL` + `GSC_PRIVATE_KEY`. |
+| `GSC_CLIENT_EMAIL` | Optional | Service account `client_email` when not using the full JSON. |
+| `GSC_PRIVATE_KEY` | Optional | Service account `private_key` (`\n` escapes are accepted). |
+| `GSC_SITEMAP_URL` | Optional | Sitemap URL re-submitted to GSC (default: `https://{host}/sitemap_index.xml`). |
+| `SIMILARITY_THRESHOLD` | Optional | Near-duplicate detection threshold (default `0.6`). |
 
 ---
 
@@ -161,6 +175,44 @@ artikelin-website/
      npm run migrate:supabase
      ```
   3. *(Optional)* If using Supabase Realtime, apply the migrations in `supabase/migrations/` so `article_jobs` and `articles` are added to the `supabase_realtime` publication.
+
+---
+
+## Auto-Indexing (IndexNow & Google Search Console)
+
+> **Note:** Google provides **no API to force** a regular article into its index. The official Indexing API only accepts `JobPosting` and `BroadcastEvent`. What can be automated is **signaling** (sitemap + IndexNow) and **monitoring** (URL Inspection API). Google's sitemap `ping` endpoint was also retired in 2023.
+
+Pipeline used by this app:
+
+```mermaid
+flowchart LR
+  A[Publish to WordPress] --> B[Near-duplicate fingerprint check]
+  B --> C[Queue row in index_submissions]
+  C --> D[Push: IndexNow + GSC sitemap submit]
+  D --> E[Cron every 5 min: URL Inspection API]
+  E --> F{Indexed?}
+  F -->|Indexed| G[Indexed badge]
+  F -->|Crawled - currently not indexed| H[Flag as needs refresh]
+```
+
+1. **On publish** (`POST /articles/:id/draft` or the cron job) the article is queued in `index_submissions`, pushed to IndexNow (when `INDEXNOW_KEY` is set), and its sitemap is re-submitted to GSC (when GSC credentials are set). A failing channel never fails the WordPress publish.
+2. **Each cron tick** also inspects up to 2 due URLs via the URL Inspection API.
+3. **Article table actions:** `Cek index` (inspect one URL) and `Kirim ulang` (re-push IndexNow + sitemap).
+4. **Monitoring endpoints:** `GET /api/index/status` and `GET /api/index/submissions`.
+
+### IndexNow setup (Bing, Yandex, Seznam, Naver)
+1. Generate a random key of 8–128 hex characters.
+2. Upload `{key}.txt` containing that key to the **root of your WordPress domain**, reachable at `https://your-domain.com/{key}.txt`.
+3. Set `INDEXNOW_KEY` in `.env` / Vercel environment variables.
+
+### Google Search Console API setup
+1. In Google Cloud Console create a service account and enable the **Google Search Console API**.
+2. Create a JSON key for that service account.
+3. Add the service account email (`...@....iam.gserviceaccount.com`) as a **user** on your Search Console property (Full or Restricted is enough for inspection).
+4. Set `GSC_SERVICE_ACCOUNT_JSON` (whole JSON on one line, or base64) **or** `GSC_CLIENT_EMAIL` + `GSC_PRIVATE_KEY`.
+5. Optional: set `GSC_SITEMAP_URL` when the sitemap is not `https://domain/sitemap_index.xml` (Yoast/RankMath).
+
+With none of these variables set the app still runs: URLs stay queued with status `unavailable` and the check action replies "GSC belum dikonfigurasi".
 
 ---
 

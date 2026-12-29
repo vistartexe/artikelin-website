@@ -37,11 +37,23 @@ function scoreBadge(v) {
   return `<span class="badge ${cls}">${v ?? '-'}</span>`;
 }
 
-function resultActions(articleId, wpLink) {
+function resultActions(articleId, wpLink, extra = '') {
   return `<div class="row-actions">
     <button class="btn small" data-view-article="${articleId}">Lihat artikel</button>
     ${wpLink ? `<a class="btn small" href="${esc(wpLink)}" target="_blank" rel="noopener">Buka WordPress</a>` : ''}
+    ${extra}
   </div>`;
+}
+
+function indexBadge(status, coverage) {
+  const map = {
+    indexed: ['ok', 'Terindex'],
+    not_indexed: ['bad', 'Belum index'],
+    unknown: ['neutral', 'Belum dicek'],
+  };
+  const [cls, label] = map[status] || ['neutral', 'Belum dicek'];
+  const title = coverage ? ` title="${esc(coverage)}"` : '';
+  return `<span class="badge ${cls}"${title}>${label}</span>`;
 }
 
 function formatSchedule(value) {
@@ -194,6 +206,15 @@ const loaders = {
     $('#stat-websites').textContent = d.websites;
     $('#stat-articles').textContent = d.published;
     $('#stat-scheduled').textContent = d.scheduled;
+    try {
+      const ix = await api('/index/status');
+      $('#stat-indexed').textContent = ix.indexed;
+      $('#stat-not-indexed').textContent = ix.notIndexed;
+      $('#index-config').textContent = `IndexNow: ${ix.configured.indexnow ? 'aktif' : 'belum diset'} · Search Console: ${ix.configured.gsc ? 'aktif' : 'belum diset'}`
+        + (ix.needsRefresh ? ` · ${ix.needsRefresh} artikel perlu refresh` : '');
+    } catch (err) {
+      if (err.status !== 401) console.warn(err.message);
+    }
     const jobs = await api('/jobs');
     const statusLabel = {
       queued: ['pending', 'Menunggu'],
@@ -340,17 +361,45 @@ function renderPreview(a) {
 
 // ---------- Articles ----------
 async function loadArticles() {
-  $('#article-rows').innerHTML = tableSkeleton(8, 5);
+  $('#article-rows').innerHTML = tableSkeleton(9, 5);
   const rows = await api('/articles');
   $('#article-rows').innerHTML = rows.map(a => `
     <tr>
       <td>${a.id}</td><td>${esc(a.keyword)}</td>
       <td>${esc(a.website_name || '-')}</td><td>${esc(formatSchedule(a.scheduled_at))}</td>
       <td>${scoreBadge(a.seo_score)}</td><td>${scoreBadge(a.geo_score)}</td>
-      <td>${badge(a.status)}</td>
-      <td>${resultActions(a.id, a.wp_link)}</td>
-    </tr>`).join('') || '<tr><td colspan="8" class="empty-row">Belum ada artikel</td></tr>';
+      <td>${badge(a.status)}${a.needs_refresh ? ' <span class="badge warn" title="Konten stuck: perlu di-refresh & internal link baru">Perlu refresh</span>' : ''}</td>
+      <td>${a.wp_link ? indexBadge(a.index_status, a.index_coverage) : '-'}</td>
+      <td>${resultActions(a.id, a.wp_link, a.wp_link
+        ? `<button class="btn small" data-check-index="${a.id}">Cek index</button>
+           <button class="btn small" data-resubmit-index="${a.id}">Kirim ulang</button>`
+        : '')}</td>
+    </tr>`).join('') || '<tr><td colspan="9" class="empty-row">Belum ada artikel</td></tr>';
 }
+
+$('#article-rows').addEventListener('click', async (e) => {
+  const checkId = e.target.dataset?.checkIndex;
+  const resubmitId = e.target.dataset?.resubmitIndex;
+  if (!checkId && !resubmitId) return;
+  const btn = e.target;
+  btn.disabled = true;
+  try {
+    if (checkId) {
+      const r = await api(`/articles/${checkId}/check-index`, { method: 'POST' });
+      toast(r.ok ? `Status: ${r.status === 'indexed' ? 'terindex' : 'belum index'}${r.coverageState ? ` (${r.coverageState})` : ''}` : (r.error || 'Gagal cek index'));
+    } else {
+      const r = await api(`/articles/${resubmitId}/resubmit-index`, { method: 'POST' });
+      const parts = [];
+      if (r.results?.indexNow) parts.push(`IndexNow ${r.results.indexNow.ok ? 'terkirim' : `gagal: ${r.results.indexNow.message || r.results.indexNow.status}`}`);
+      if (r.results?.sitemap) parts.push(`Sitemap ${r.results.sitemap.ok ? 'terkirim' : `gagal: ${r.results.sitemap.message || r.results.sitemap.status}`}`);
+      toast(parts.join(' · ') || 'Tidak ada kanal index yang aktif');
+    }
+  } catch (err) {
+    toast(err.message);
+  }
+  btn.disabled = false;
+  loadArticles();
+});
 
 // ---------- Startup ----------
 let realtimeChannel = null;

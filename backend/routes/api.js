@@ -5,6 +5,10 @@ const db = require('../db');
 const { generateArticle } = require('../services/geminiService');
 const { testConnection, createDraft, getPost, syncYoast, isMissingPost } = require('../services/wordpressService');
 const { checkArticle } = require('../services/seoGeoEngine');
+const { findDuplicate, fingerprint } = require('../services/similarityService');
+const indexMonitor = require('../services/indexMonitorService');
+const gsc = require('../services/googleSearchConsole');
+const indexNow = require('../services/indexNowService');
 const { createAuthCookie, clearAuthCookie, readUserId } = require('../authCookie');
 
 const router = express.Router();
@@ -89,10 +93,11 @@ async function generateAndSave({ keyword, audience, location, websiteId, contact
   article.content_html += faqHtml ? `\n<h2>FAQ</h2>\n${faqHtml}` : '';
 
   const info = await db.run(`INSERT INTO articles
-    (website_id, keyword, title, meta_title, meta_description, slug, content_html, seo_score, geo_score, seo_report, status)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'generated')`,
+    (website_id, keyword, title, meta_title, meta_description, slug, content_html, seo_score, geo_score, seo_report, status, content_fp)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'generated', ?)`,
     [websiteId || null, kw, article.title, article.meta_title, article.meta_description,
-      article.slug, article.content_html, report.seoScore, report.geoScore, JSON.stringify(report)]);
+      article.slug, article.content_html, report.seoScore, report.geoScore, JSON.stringify(report),
+      fingerprint(article.content_html)]);
   return await getArticle(info.lastInsertRowid);
 }
 
@@ -328,6 +333,7 @@ router.post('/cron/process-scheduled', handle(async (req, res) => {
       const site = await db.get('SELECT * FROM websites WHERE id = ?', [job.website_id]);
       if (!site) throw new Error('Website tujuan tidak ditemukan');
       await wait(10 * 1000);
+      await assertNotDuplicate(article, false);
       const result = await createDraft(site, article, 'publish');
       if (!result.ok) throw new Error(result.message);
 
@@ -335,6 +341,7 @@ router.post('/cron/process-scheduled', handle(async (req, res) => {
         [result.id, result.link, article.id]);
       await db.run("UPDATE article_jobs SET status='published', published_article_id=?, published_at=?, updated_at=NOW() WHERE id=?",
         [article.id, now.toISOString(), job.id]);
+      await indexMonitor.afterPublish({ ...article, website_id: site.id, wp_link: result.link });
       processed.push({ id: job.id, keyword: job.keyword, published: result.link });
     } catch (err) {
       if (err.aiGenerationFailure) {
@@ -349,18 +356,29 @@ router.post('/cron/process-scheduled', handle(async (req, res) => {
       }
     }
   }
-  res.json({ ok: true, processed });
+
+  // Pantau status index URL yang sudah tayang (read-only, tidak memaksa index).
+  let index = [];
+  try {
+    index = await indexMonitor.processDue(2);
+  } catch (err) {
+    index = [{ ok: false, error: err.message }];
+  }
+  res.json({ ok: true, processed, index });
 }));
 
 router.get('/articles', requireAuth, handle(async (req, res) => {
   await syncMissingWordPressArticles();
   const rows = await db.all(`SELECT a.id, a.keyword, a.title, a.seo_score, a.geo_score, a.status, a.wp_link, a.created_at,
+    a.needs_refresh,
     w.name AS website_name,
+    ix.status AS index_status, ix.coverage_state AS index_coverage,
     (SELECT j.scheduled_at FROM article_jobs j
       WHERE j.generated_article_id = a.id OR j.published_article_id = a.id
       ORDER BY j.id DESC LIMIT 1) AS scheduled_at
     FROM articles a
     LEFT JOIN websites w ON w.id = a.website_id
+    LEFT JOIN index_submissions ix ON ix.article_id = a.id
     ORDER BY a.id ASC LIMIT 100`);
   res.json(rows);
 }));
@@ -401,11 +419,26 @@ router.put('/articles/:id', requireAuth, handle(async (req, res) => {
   };
   const report = checkArticle(next, row.keyword);
   await db.run(`UPDATE articles SET title=?, meta_title=?, meta_description=?, slug=?, content_html=?,
-    seo_score=?, geo_score=?, seo_report=?, status='generated', updated_at=NOW() WHERE id=?`,
+    seo_score=?, geo_score=?, seo_report=?, content_fp=?, status='generated', updated_at=NOW() WHERE id=?`,
     [next.title, next.meta_title, next.meta_description, next.slug, next.content_html,
-      report.seoScore, report.geoScore, JSON.stringify(report), row.id]);
+      report.seoScore, report.geoScore, JSON.stringify(report), fingerprint(next.content_html), row.id]);
   res.json(await getArticle(row.id));
 }));
+
+// Tahan publish bila isi artikel terlalu mirip artikel lain di website yang sama.
+// Near-duplicate adalah penyebab utama status "Crawled - currently not indexed".
+async function assertNotDuplicate(article, override) {
+  if (override === true) return null;
+  const dup = await findDuplicate(article);
+  if (!dup) return null;
+  const err = new Error(
+    `Artikel mirip ${dup.percent}% dengan artikel #${dup.id} ("${dup.keyword}"). ` +
+    'Perbaiki agar unik dulu, atau kirim { "allow_duplicate": true } bila memang disengaja.'
+  );
+  err.status = 409;
+  err.duplicate = dup;
+  throw err;
+}
 
 router.post('/articles/:id/draft', requireAuth, handle(async (req, res) => {
   const row = await getArticle(req.params.id);
@@ -416,6 +449,7 @@ router.post('/articles/:id/draft', requireAuth, handle(async (req, res) => {
 
   const publish = req.body?.publish === true;
   const wpStatus = publish ? 'publish' : 'draft';
+  if (publish) await assertNotDuplicate(row, req.body?.allow_duplicate === true);
   const result = await createDraft(site, row, wpStatus);
   if (!result.ok) {
     await db.run("UPDATE articles SET status='failed', error=?, updated_at=NOW() WHERE id=?",
@@ -426,6 +460,7 @@ router.post('/articles/:id/draft', requireAuth, handle(async (req, res) => {
   await db.run(`UPDATE articles SET status=?, wp_post_id=?, wp_link=?, error=NULL, website_id=?,
     updated_at=NOW() WHERE id=?`,
     [newStatus, result.id, result.link, site.id, row.id]);
+  if (publish) await indexMonitor.afterPublish({ ...row, website_id: site.id, wp_link: result.link });
   res.json(await getArticle(row.id));
 }));
 
@@ -441,6 +476,47 @@ router.post('/articles/:id/sync-yoast', requireAuth, handle(async (req, res) => 
     return res.status(result.status || 502).json({ error: result.message });
   }
   res.json({ ok: true, id: result.id, link: result.link });
+}));
+
+// ---------- Pemantauan index (IndexNow + URL Inspection GSC) ----------
+router.get('/index/status', requireAuth, handle(async (req, res) => {
+  res.json(await indexMonitor.stats());
+}));
+
+router.get('/index/submissions', requireAuth, handle(async (req, res) => {
+  const rows = await db.all(`SELECT ix.*, a.keyword, w.name AS website_name
+    FROM index_submissions ix
+    LEFT JOIN articles a ON a.id = ix.article_id
+    LEFT JOIN websites w ON w.id = ix.website_id
+    ORDER BY ix.id DESC LIMIT 200`);
+  res.json(rows);
+}));
+
+router.post('/articles/:id/check-index', requireAuth, handle(async (req, res) => {
+  const article = await getArticle(req.params.id);
+  if (!article) return res.status(404).json({ error: 'Artikel tidak ditemukan' });
+  if (!article.wp_link) return res.status(400).json({ error: 'Artikel belum punya URL WordPress' });
+
+  const submissionId = await indexMonitor.enqueue(article.wp_link, {
+    websiteId: article.website_id,
+    articleId: article.id,
+  });
+  const row = await db.get('SELECT * FROM index_submissions WHERE id = ?', [submissionId]);
+  const result = await indexMonitor.check(row);
+  if (result.status === 'indexed') {
+    await db.run('UPDATE articles SET needs_refresh=0 WHERE id=?', [article.id]);
+  }
+  res.json({ ok: true, ...result });
+}));
+
+// Kirim ulang URL ke IndexNow + sitemap. Tidak menjamin Google langsung crawl.
+router.post('/articles/:id/resubmit-index', requireAuth, handle(async (req, res) => {
+  const article = await getArticle(req.params.id);
+  if (!article) return res.status(404).json({ error: 'Artikel tidak ditemukan' });
+  if (!article.wp_link) return res.status(400).json({ error: 'Artikel belum punya URL WordPress' });
+  await indexMonitor.enqueue(article.wp_link, { websiteId: article.website_id, articleId: article.id });
+  const results = await indexMonitor.push(article.wp_link);
+  res.json({ ok: true, url: article.wp_link, results });
 }));
 
 async function getArticle(id) {

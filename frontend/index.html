@@ -128,6 +128,18 @@
           <div class="kpi"><span id="stat-websites">0</span><small>Website</small></div>
           <div class="kpi"><span id="stat-articles">0</span><small>Terpublish</small></div>
           <div class="kpi"><span id="stat-scheduled">0</span><small>Menunggu</small></div>
+          <div class="kpi"><span id="stat-indexed">0</span><small>Terindex</small></div>
+          <div class="kpi"><span id="stat-not-indexed">0</span><small>Belum Index</small></div>
+        </div>
+        <div class="card index-card">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">Auto indexing</p>
+              <h2>Status Kanal Index</h2>
+            </div>
+            <p id="index-config" class="muted"></p>
+          </div>
+          <p class="muted small">Google tidak punya API untuk memaksa index artikel biasa. Sistem mengirim URL baru ke IndexNow (Bing/Yandex), mengirim ulang sitemap, lalu memantau hasilnya lewat URL Inspection Search Console.</p>
         </div>
         <div class="panel-card jobs-panel">
           <div class="panel-head">
@@ -215,7 +227,7 @@
           <h2>Daftar Artikel</h2>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>ID</th><th>Keyword</th><th>Website</th><th>Jadwal (WIB)</th><th>SEO</th><th>GEO</th><th>Status</th><th>Hasil</th></tr></thead>
+              <thead><tr><th>ID</th><th>Keyword</th><th>Website</th><th>Jadwal (WIB)</th><th>SEO</th><th>GEO</th><th>Status</th><th>Index</th><th>Hasil</th></tr></thead>
               <tbody id="article-rows"></tbody>
             </table>
           </div>

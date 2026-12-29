@@ -31,6 +31,8 @@ CREATE TABLE IF NOT EXISTS articles (
   wp_post_id BIGINT,
   wp_link TEXT,
   error TEXT,
+  content_fp TEXT,
+  needs_refresh INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
@@ -53,3 +55,32 @@ CREATE TABLE IF NOT EXISTS article_jobs (
 
 ALTER TABLE article_jobs
   ADD COLUMN IF NOT EXISTS generated_article_id BIGINT REFERENCES articles(id) ON DELETE SET NULL;
+
+ALTER TABLE articles
+  ADD COLUMN IF NOT EXISTS content_fp TEXT,
+  ADD COLUMN IF NOT EXISTS needs_refresh INTEGER NOT NULL DEFAULT 0;
+
+-- Antrian pemantauan status index Google / IndexNow per URL yang sudah tayang.
+CREATE TABLE IF NOT EXISTS index_submissions (
+  id BIGINT PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
+  url TEXT UNIQUE NOT NULL,
+  host TEXT NOT NULL,
+  site_url TEXT NOT NULL,
+  website_id BIGINT REFERENCES websites(id) ON DELETE SET NULL,
+  article_id BIGINT REFERENCES articles(id) ON DELETE CASCADE,
+  status TEXT,
+  submit_state TEXT NOT NULL DEFAULT 'queued',
+  verdict TEXT,
+  coverage_state TEXT,
+  attempts INTEGER NOT NULL DEFAULT 0,
+  error TEXT,
+  last_submitted_at TIMESTAMPTZ,
+  last_checked_at TIMESTAMPTZ,
+  last_crawl_at TIMESTAMPTZ,
+  next_check_at TIMESTAMPTZ,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_index_submissions_due ON index_submissions (next_check_at);
+CREATE INDEX IF NOT EXISTS idx_articles_needs_refresh ON articles (website_id, needs_refresh);

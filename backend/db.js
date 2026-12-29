@@ -46,6 +46,15 @@ if (process.env.DATABASE_URL) {
   sqlite.exec(fs.existsSync(path.join(__dirname, 'sqlite-schema.sql'))
     ? fs.readFileSync(path.join(__dirname, 'sqlite-schema.sql'), 'utf8')
     : '');
+  // Migrasi aditif untuk database SQLite yang sudah ada sebelum kolom baru
+  // ditambahkan ke sqlite-schema.sql.
+  for (const statement of [
+    'ALTER TABLE articles ADD COLUMN content_fp TEXT',
+    'ALTER TABLE articles ADD COLUMN needs_refresh INTEGER NOT NULL DEFAULT 0',
+  ]) {
+    try { sqlite.exec(statement); } catch { /* kolom sudah ada */ }
+  }
+
 
   module.exports = {
     kind: 'sqlite',
