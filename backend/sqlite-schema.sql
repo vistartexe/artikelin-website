@@ -11,7 +11,15 @@ CREATE TABLE IF NOT EXISTS websites (
   username TEXT NOT NULL,
   app_password TEXT NOT NULL,
   last_status TEXT,
+  indexnow_key TEXT,
+  gsc_site_url TEXT,
+  gsc_sitemap_url TEXT,
   created_at TEXT DEFAULT (datetime('now'))
+);
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT,
+  updated_at TEXT DEFAULT (datetime('now'))
 );
 CREATE TABLE IF NOT EXISTS articles (
   id INTEGER PRIMARY KEY AUTOINCREMENT,

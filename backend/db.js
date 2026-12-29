@@ -15,6 +15,21 @@ if (process.env.DATABASE_URL) {
     return sql.replace(/\?/g, () => `$${++position}`);
   }
 
+  // Tabel tanpa kolom `id` (mis. settings) tidak boleh diberi RETURNING id.
+  const idColumnCache = new Map();
+  async function hasIdColumn(table) {
+    if (!table) return true;
+    if (idColumnCache.has(table)) return idColumnCache.get(table);
+    const { rows } = await pool.query(
+      `SELECT 1 FROM information_schema.columns
+        WHERE table_schema = current_schema() AND table_name = $1 AND column_name = 'id'`,
+      [table]
+    );
+    const has = rows.length > 0;
+    idColumnCache.set(table, has);
+    return has;
+  }
+
   module.exports = {
     kind: 'postgres',
     pool,
@@ -28,10 +43,12 @@ if (process.env.DATABASE_URL) {
     },
     async run(sql, params = []) {
       const pgSql = toPostgres(sql);
-      const withReturn = /^\s*INSERT\b/i.test(pgSql) && !/\bRETURNING\b/i.test(pgSql)
-        ? `${pgSql} RETURNING id`
-        : pgSql;
-      const result = await pool.query(withReturn, params);
+      const insert = /^\s*INSERT\s+INTO\s+["']?([\w.]+)["']?/i.exec(pgSql);
+      const eligible = insert
+        && !/\bRETURNING\b/i.test(pgSql)
+        && !/\bON\s+CONFLICT\b/i.test(pgSql)
+        && await hasIdColumn(insert[1].split('.').pop());
+      const result = await pool.query(eligible ? `${pgSql} RETURNING id` : pgSql, params);
       return { changes: result.rowCount, lastInsertRowid: result.rows[0]?.id };
     },
   };
@@ -51,8 +68,12 @@ if (process.env.DATABASE_URL) {
   for (const statement of [
     'ALTER TABLE articles ADD COLUMN content_fp TEXT',
     'ALTER TABLE articles ADD COLUMN needs_refresh INTEGER NOT NULL DEFAULT 0',
+    'ALTER TABLE websites ADD COLUMN indexnow_key TEXT',
+    'ALTER TABLE websites ADD COLUMN gsc_site_url TEXT',
+    'ALTER TABLE websites ADD COLUMN gsc_sitemap_url TEXT',
+    'CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT, updated_at TEXT)',
   ]) {
-    try { sqlite.exec(statement); } catch { /* kolom sudah ada */ }
+    try { sqlite.exec(statement); } catch { /* sudah ada */ }
   }
 
 

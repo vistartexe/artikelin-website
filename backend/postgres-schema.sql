@@ -5,6 +5,12 @@ CREATE TABLE IF NOT EXISTS users (
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
+CREATE TABLE IF NOT EXISTS settings (
+  key TEXT PRIMARY KEY,
+  value TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
 CREATE TABLE IF NOT EXISTS websites (
   id BIGINT PRIMARY KEY GENERATED ALWAYS AS IDENTITY,
   name TEXT NOT NULL,
@@ -59,6 +65,11 @@ ALTER TABLE article_jobs
 ALTER TABLE articles
   ADD COLUMN IF NOT EXISTS content_fp TEXT,
   ADD COLUMN IF NOT EXISTS needs_refresh INTEGER NOT NULL DEFAULT 0;
+
+ALTER TABLE websites
+  ADD COLUMN IF NOT EXISTS indexnow_key TEXT,
+  ADD COLUMN IF NOT EXISTS gsc_site_url TEXT,
+  ADD COLUMN IF NOT EXISTS gsc_sitemap_url TEXT;
 
 -- Antrian pemantauan status index Google / IndexNow per URL yang sudah tayang.
 CREATE TABLE IF NOT EXISTS index_submissions (

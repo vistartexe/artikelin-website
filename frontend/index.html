@@ -82,6 +82,12 @@
           </svg>
           <span class="tab-label">Artikel</span>
         </button>
+        <button class="tab" data-tab="settings" aria-label="Pengaturan Index" title="Pengaturan Index">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="12" cy="12" r="3"></circle><path d="M19.4 15a1.7 1.7 0 0 0 .3 1.9l.1.1a2 2 0 1 1-2.8 2.8l-.1-.1a1.7 1.7 0 0 0-1.9-.3 1.7 1.7 0 0 0-1 1.5V21a2 2 0 1 1-4 0v-.1a1.7 1.7 0 0 0-1.1-1.5 1.7 1.7 0 0 0-1.9.3l-.1.1a2 2 0 1 1-2.8-2.8l.1-.1a1.7 1.7 0 0 0 .3-1.9 1.7 1.7 0 0 0-1.5-1H3a2 2 0 1 1 0-4h.1a1.7 1.7 0 0 0 1.5-1.1 1.7 1.7 0 0 0-.3-1.9l-.1-.1a2 2 0 1 1 2.8-2.8l.1.1a1.7 1.7 0 0 0 1.9.3H9a1.7 1.7 0 0 0 1-1.5V3a2 2 0 1 1 4 0v.1a1.7 1.7 0 0 0 1 1.5 1.7 1.7 0 0 0 1.9-.3l.1-.1a2 2 0 1 1 2.8 2.8l-.1.1a1.7 1.7 0 0 0-.3 1.9V9a1.7 1.7 0 0 0 1.5 1H21a2 2 0 1 1 0 4h-.1a1.7 1.7 0 0 0-1.5 1z"></path>
+          </svg>
+          <span class="tab-label">Pengaturan Index</span>
+        </button>
       </nav>
       <button id="logout-btn" class="btn ghost sidebar-logout" aria-label="Keluar" title="Keluar">
         <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -173,6 +179,24 @@
           <label>URL WordPress <input name="url" placeholder="https://contoh.com" required><small>Masukkan alamat situs root, tanpa <code>/wp-admin</code>.</small></label>
           <label>Username WordPress <input name="username" required></label>
           <label>Application Password <input name="app_password" type="password" required></label>
+          <fieldset class="form-section">
+            <legend>Kanal Index (opsional)</legend>
+            <label>IndexNow Key
+              <span class="input-inline">
+                <input name="indexnow_key" placeholder="8–128 karakter hex" autocomplete="off">
+                <button type="button" class="btn small" id="gen-indexnow-key">Generate</button>
+              </span>
+              <small>Unggah file <code>{key}.txt</code> berisi key yang sama ke root domain. Bisa diisi/diubah nanti di tab Pengaturan Index.</small>
+            </label>
+            <label>Search Console Site URL
+              <input name="gsc_site_url" placeholder="https://contoh.com/" autocomplete="off">
+              <small>Harus sama persis dengan property di Search Console (termasuk <code>https://</code> dan <code>/</code>).</small>
+            </label>
+            <label>Sitemap URL
+              <input name="gsc_sitemap_url" placeholder="https://contoh.com/sitemap_index.xml" autocomplete="off">
+              <small>Kosongkan untuk memakai default <code>https://host/sitemap_index.xml</code>.</small>
+            </label>
+          </fieldset>
           <button type="submit" class="btn primary">Simpan Website</button>
           <p id="website-msg" class="muted"></p>
         </form>
@@ -180,10 +204,58 @@
           <h2>Daftar Website</h2>
           <div class="table-wrap">
             <table>
-              <thead><tr><th>Nama</th><th>URL</th><th>User</th><th>Status</th><th></th></tr></thead>
+              <thead><tr><th>Nama</th><th>URL</th><th>User</th><th>Status</th><th>IndexNow</th><th></th></tr></thead>
               <tbody id="website-rows"></tbody>
             </table>
           </div>
+        </div>
+      </section>
+
+      <section id="tab-settings" class="panel hidden">
+        <div class="page-head">
+          <h1>Pengaturan Index</h1>
+          <p class="muted">IndexNow key diatur per website. Service account Search Console cukup satu untuk semua website.</p>
+        </div>
+        <div class="card">
+          <div class="panel-head">
+            <div>
+              <p class="eyebrow">Google</p>
+              <h2>Service Account Search Console</h2>
+            </div>
+            <span id="gsc-status" class="badge neutral">Memuat…</span>
+          </div>
+          <p class="muted small">Tambahkan email service account sebagai <strong>user</strong> di property Search Console, lalu simpan kredensialnya di sini. Nilai disimpan terenkripsi dan tidak pernah dikirim balik ke browser.</p>
+          <form id="gsc-form" class="form-grid">
+            <label>Service Account JSON
+              <textarea name="service_account_json" rows="4" placeholder='{"type":"service_account","client_email":"...","private_key":"..."}' autocomplete="off"></textarea>
+              <small>Tempel seluruh isi file JSON. Biarkan kosong untuk memakai kredensial yang sudah tersimpan.</small>
+            </label>
+            <p class="muted small">Atau isi terpisah:</p>
+            <label>Client Email <input name="client_email" placeholder="nama@proyek.iam.gserviceaccount.com" autocomplete="off"></label>
+            <label>Private Key
+              <textarea name="private_key" rows="3" placeholder="-----BEGIN PRIVATE KEY-----" autocomplete="off"></textarea>
+              <small>Baris baru boleh ditulis sebagai <code>\n</code>.</small>
+            </label>
+            <label>Sitemap URL default
+              <input name="sitemap_url" placeholder="https://contoh.com/sitemap_index.xml" autocomplete="off">
+              <small>Dipakai bila website tidak punya Sitemap URL sendiri.</small>
+            </label>
+            <div class="row-actions">
+              <button type="submit" class="btn primary">Simpan Kredensial</button>
+              <button type="button" class="btn" id="gsc-clear">Hapus Tersimpan</button>
+            </div>
+            <p id="gsc-msg" class="muted"></p>
+          </form>
+        </div>
+        <div class="card">
+          <h2>Panduan singkat</h2>
+          <ol class="muted small">
+            <li>Buat service account di Google Cloud Console, aktifkan <strong>Google Search Console API</strong>, lalu buat key JSON.</li>
+            <li>Tambahkan email service account sebagai user di property Search Console (cukup akses Restricted).</li>
+            <li>Simpan key JSON di atas, lalu buka tab Website dan klik <strong>Test GSC</strong> pada website terkait.</li>
+            <li>Untuk IndexNow: klik <strong>Generate</strong> di form website, unggah <code>{key}.txt</code> ke root domain, lalu klik <strong>Test IndexNow</strong>.</li>
+          </ol>
+          <p class="muted small">Catatan: Google tidak menyediakan API untuk memaksa index artikel biasa. Aplikasi ini mengirim sinyal (sitemap + IndexNow untuk Bing/Yandex) dan memantau status lewat URL Inspection API.</p>
         </div>
       </section>
 

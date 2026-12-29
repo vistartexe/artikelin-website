@@ -141,7 +141,7 @@ document.querySelectorAll('.tab').forEach(btn => btn.addEventListener('click', (
   document.querySelectorAll('.tab').forEach(b => b.classList.toggle('active', b === btn));
   document.querySelectorAll('main .panel').forEach(p => p.classList.add('hidden'));
   const tab = btn.dataset.tab;
-  const labels = { dashboard: 'Dashboard', websites: 'Website', generate: 'Generate Artikel', articles: 'Artikel' };
+  const labels = { dashboard: 'Dashboard', websites: 'Website', generate: 'Generate Artikel', articles: 'Artikel', settings: 'Pengaturan Index' };
   $('#topbar-section').textContent = labels[tab] || 'Dashboard';
   $('#tab-' + tab).classList.remove('hidden');
   loaders[tab]?.();
@@ -210,7 +210,10 @@ const loaders = {
       const ix = await api('/index/status');
       $('#stat-indexed').textContent = ix.indexed;
       $('#stat-not-indexed').textContent = ix.notIndexed;
-      $('#index-config').textContent = `IndexNow: ${ix.configured.indexnow ? 'aktif' : 'belum diset'} · Search Console: ${ix.configured.gsc ? 'aktif' : 'belum diset'}`
+      const indexNowLabel = ix.configured.indexnowSites > 0
+        ? `${ix.configured.indexnowSites} website`
+        : (ix.configured.indexnowEnv ? 'via .env' : 'belum diset');
+      $('#index-config').textContent = `IndexNow: ${indexNowLabel} · Search Console: ${ix.configured.gsc ? 'aktif' : 'belum diset'}`
         + (ix.needsRefresh ? ` · ${ix.needsRefresh} artikel perlu refresh` : '');
     } catch (err) {
       if (err.status !== 401) console.warn(err.message);
@@ -246,6 +249,7 @@ const loaders = {
   websites: loadWebsites,
   generate: loadWebsiteOptions,
   articles: loadArticles,
+  settings: loadGscSettings,
 };
 
 document.querySelectorAll('.filter-btn').forEach(button => {
@@ -258,20 +262,32 @@ document.querySelectorAll('.filter-btn').forEach(button => {
 
 // ---------- Websites ----------
 async function loadWebsites() {
-  $('#website-rows').innerHTML = tableSkeleton(5, 4);
+  $('#website-rows').innerHTML = tableSkeleton(6, 4);
   const rows = await api('/websites');
   $('#website-rows').innerHTML = rows.map(w => `
     <tr>
       <td>${esc(w.name)}</td><td>${esc(w.url)}</td><td>${esc(w.username)}</td>
       <td>${w.last_status === 'connected' ? '<span class="badge ok">Connected</span>' : w.last_status === 'failed' ? '<span class="badge bad">Failed</span>' : '<span class="badge neutral">Belum dites</span>'}</td>
+      <td>${w.has_indexnow_key ? '<span class="badge ok">Key diset</span>' : '<span class="badge neutral">Belum</span>'}${w.gsc_site_url ? `<div class="muted small">${esc(w.gsc_site_url)}</div>` : ''}</td>
       <td>
         <div class="row-actions">
-          <button class="btn small" data-test="${w.id}">Test</button>
+          <button class="btn small" data-test="${w.id}">Test WP</button>
+          <button class="btn small" data-test-indexnow="${w.id}">Test IndexNow</button>
+          <button class="btn small" data-test-gsc="${w.id}">Test GSC</button>
+          <button class="btn small" data-edit-index="${w.id}">Kanal</button>
           <button class="btn small" data-del="${w.id}">Hapus</button>
         </div>
       </td>
-    </tr>`).join('') || '<tr><td colspan="5" class="empty-row">Belum ada website</td></tr>';
+    </tr>`).join('') || '<tr><td colspan="6" class="empty-row">Belum ada website</td></tr>';
 }
+
+$('#gen-indexnow-key').addEventListener('click', () => {
+  const bytes = new Uint8Array(16);
+  crypto.getRandomValues(bytes);
+  const key = Array.from(bytes, b => b.toString(16).padStart(2, '0')).join('');
+  $('#website-form').elements.indexnow_key.value = key;
+  toast('Key dibuat. Unggah file ' + key + '.txt ke root domain.');
+});
 
 $('#website-form').addEventListener('submit', async (e) => {
   e.preventDefault();
@@ -279,7 +295,7 @@ $('#website-form').addEventListener('submit', async (e) => {
   try {
     await api('/websites', { method: 'POST', body: f });
     e.target.reset();
-    $('#website-msg').textContent = 'Website disimpan. Jalankan Test untuk memverifikasi.';
+    $('#website-msg').textContent = 'Website disimpan. Jalankan Test WP, Test IndexNow, dan Test GSC untuk verifikasi.';
     loadWebsites();
   } catch (err) {
     $('#website-msg').textContent = err.message;
@@ -288,7 +304,11 @@ $('#website-form').addEventListener('submit', async (e) => {
 
 $('#website-rows').addEventListener('click', async (e) => {
   const test = e.target.dataset.test;
+  const testIndexNow = e.target.dataset.testIndexnow;
+  const testGsc = e.target.dataset.testGsc;
+  const editIndex = e.target.dataset.editIndex;
   const del = e.target.dataset.del;
+
   if (test) {
     e.target.disabled = true;
     try {
@@ -299,10 +319,100 @@ $('#website-rows').addEventListener('click', async (e) => {
     }
     loadWebsites();
   }
+
+  if (testIndexNow) {
+    e.target.disabled = true;
+    try {
+      const r = await api(`/websites/${testIndexNow}/test-indexnow`, { method: 'POST' });
+      toast(r.ok ? `IndexNow siap: ${r.keyFileUrl}` : r.message || 'IndexNow gagal diverifikasi');
+    } catch (err) {
+      toast(err.message);
+    }
+    e.target.disabled = false;
+  }
+
+  if (testGsc) {
+    e.target.disabled = true;
+    try {
+      const r = await api(`/websites/${testGsc}/test-gsc`, { method: 'POST' });
+      toast(r.ok ? `GSC siap: ${r.message}` : r.message || 'GSC gagal diverifikasi');
+    } catch (err) {
+      toast(err.message);
+    }
+    e.target.disabled = false;
+  }
+
+  if (editIndex) {
+    const rows = await api('/websites');
+    const site = rows.find(w => String(w.id) === String(editIndex));
+    if (!site) return;
+    const indexnowKey = prompt(`IndexNow key untuk ${site.name} (kosongkan untuk menghapus):`, '');
+    const gscSiteUrl = prompt(`Search Console Site URL untuk ${site.name}:`, site.gsc_site_url || `${site.url.replace(/\/$/, '')}/`);
+    const gscSitemap = prompt('Sitemap URL (kosongkan untuk default):', site.gsc_sitemap_url || '');
+    const body = {};
+    if (indexnowKey !== null) body.indexnow_key = indexnowKey;
+    if (gscSiteUrl !== null) body.gsc_site_url = gscSiteUrl;
+    if (gscSitemap !== null) body.gsc_sitemap_url = gscSitemap;
+    if (!Object.keys(body).length) return;
+    await api(`/websites/${editIndex}/index-config`, { method: 'PUT', body });
+    toast('Konfigurasi kanal index diperbarui');
+    loadWebsites();
+  }
+
   if (del && confirm('Hapus website ini?')) {
     await api(`/websites/${del}`, { method: 'DELETE' });
     loadWebsites();
   }
+});
+
+// ---------- Pengaturan Index ----------
+async function loadGscSettings() {
+  const status = $('#gsc-status');
+  try {
+    const s = await api('/settings/gsc');
+    if (s.configured) {
+      status.className = 'badge ok';
+      status.textContent = `Aktif · ${s.email}`;
+    } else {
+      status.className = 'badge bad';
+      status.textContent = 'Belum dikonfigurasi';
+    }
+    $('#gsc-form').elements.sitemap_url.value = s.sitemap_url || '';
+    $('#gsc-msg').textContent = s.configured
+      ? `Sumber kredensial: ${s.source?.json || s.source?.email || s.source?.key || 'database'}. Penyimpanan: ${s.encryption === 'aes-256-gcm' ? 'terenkripsi AES-256-GCM' : 'plaintext (SESSION_SECRET belum diset)'}.`
+      : 'Belum ada kredensial tersimpan.';
+  } catch (err) {
+    status.className = 'badge neutral';
+    status.textContent = 'Gagal memuat';
+    $('#gsc-msg').textContent = err.message;
+  }
+}
+
+$('#gsc-form').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  const btn = e.target.querySelector('button[type=submit]');
+  const f = Object.fromEntries(new FormData(e.target));
+  btn.disabled = true;
+  try {
+    const r = await api('/settings/gsc', { method: 'PUT', body: f });
+    $('#gsc-msg').textContent = r.configured
+      ? `Tersimpan. Service account: ${r.email}. Jalankan Test GSC di tab Website.`
+      : 'Tersimpan, tetapi kredensial belum lengkap.';
+    e.target.elements.service_account_json.value = '';
+    e.target.elements.private_key.value = '';
+    loadGscSettings();
+  } catch (err) {
+    $('#gsc-msg').textContent = err.message;
+  }
+  btn.disabled = false;
+});
+
+$('#gsc-clear').addEventListener('click', async () => {
+  if (!confirm('Hapus kredensial Search Console yang tersimpan di database?')) return;
+  await api('/settings/gsc', { method: 'DELETE' });
+  $('#gsc-form').reset();
+  $('#gsc-msg').textContent = 'Kredensial tersimpan dihapus.';
+  loadGscSettings();
 });
 
 async function loadWebsiteOptions() {

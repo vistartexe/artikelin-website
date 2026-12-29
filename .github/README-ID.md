@@ -69,6 +69,8 @@ artikelin-website/
 │       ├── geminiService.js              # Prompt & generasi JSON Gemini API
 │       ├── seoGeoEngine.js               # Mesin penilaian SEO & GEO (18 kriteria)
 │       ├── similarityService.js          # Fingerprint shingle & deteksi artikel nyaris duplikat
+│       ├── cryptoVault.js                # Enkripsi AES-256-GCM untuk kredensial di database
+│       ├── settingsStore.js              # Resolusi kredensial GSC (database → env fallback)
 │       ├── googleSearchConsole.js        # GSC URL Inspection & Sitemaps API (service account)
 │       ├── indexNowService.js            # Klien push IndexNow (Bing/Yandex)
 │       ├── indexMonitorService.js        # Antrean index, push & cek status berkala
@@ -155,8 +157,8 @@ artikelin-website/
 | `DATABASE_SSL` | Opsional | Setel ke `false` untuk menonaktifkan SSL pada PostgreSQL lokal. |
 | `SUPABASE_URL` | Opsional | URL proyek Supabase untuk pembaruan Realtime di frontend. |
 | `SUPABASE_ANON_KEY` | Opsional | Anon key Supabase untuk pembaruan Realtime di frontend. |
-| `INDEXNOW_KEY` | Opsional | Kunci IndexNow (8–128 karakter heksadesimal). Aktifkan push instan ke Bing/Yandex. |
-| `GSC_SERVICE_ACCOUNT_JSON` | Opsional | Isi file JSON service account Google (satu baris). Alternatif: `GSC_CLIENT_EMAIL` + `GSC_PRIVATE_KEY`. |
+| `INDEXNOW_KEY` | Opsional | Kunci IndexNow global (8–128 karakter `a-z`, `A-Z`, `0-9`, `-`). Fallback untuk website yang belum punya key sendiri — biasanya diisi lewat tab **Pengaturan Index** / form website. |
+| `GSC_SERVICE_ACCOUNT_JSON` | Opsional | Isi file JSON service account Google (satu baris). Alternatif: `GSC_CLIENT_EMAIL` + `GSC_PRIVATE_KEY`. Fallback jika kredensial belum diisi lewat UI. |
 | `GSC_CLIENT_EMAIL` | Opsional | `client_email` service account jika tidak memakai JSON utuh. |
 | `GSC_PRIVATE_KEY` | Opsional | `private_key` service account (baris baru boleh ditulis `\n`). |
 | `GSC_SITEMAP_URL` | Opsional | URL sitemap yang dikirim ke GSC (default: `https://{host}/sitemap_index.xml`). |
@@ -194,24 +196,45 @@ flowchart LR
   F -->|Crawled - currently not indexed| H[Tandai Perlu refresh]
 ```
 
-1. **Saat publish** (`POST /articles/:id/draft` atau cron): artikel masuk tabel `index_submissions`, lalu dikirim ke IndexNow (jika `INDEXNOW_KEY` diisi) dan sitemap-nya di-*submit* ke GSC (jika kredensial GSC diisi). Kegagalan kanal tidak menggagalkan publish.
+1. **Saat publish** (`POST /articles/:id/draft` atau cron): artikel masuk tabel `index_submissions`, lalu dikirim ke IndexNow (jika kanal aktif) dan sitemap-nya di-*submit* ke GSC (jika kredensial GSC tersedia). Kegagalan kanal tidak menggagalkan publish.
 2. **Setiap cron** `POST /api/cron/process-scheduled` juga memproses maksimal 2 URL yang jatuh tempo lewat URL Inspection API.
 3. **Di tabel artikel** tersedia tombol **Cek index** (inspeksi satu URL) dan **Kirim ulang** (push ulang IndexNow + sitemap).
 4. **Endpoint monitoring:** `GET /api/index/status` (ringkasan) dan `GET /api/index/submissions` (daftar antrean).
 
+### Konfigurasi lewat UI (disarankan)
+
+Kredensial kanal index bisa diisi dari aplikasi, tanpa menyentuh `.env`:
+
+| Lokasi | Yang diatur |
+| --- | --- |
+| Tab **Pengaturan Index** (sidebar) | Service account GSC global (`client_email` + `private_key`, atau JSON utuh), URL sitemap default, tombol **Test** akses property, dan **Hapus kredensial** |
+| Form **Website** → fieldset *Kanal Index* | `IndexNow key` per website (dengan tombol **Generate**), `GSC site URL`, dan `GSC sitemap URL` |
+| Tabel **Website** | Tombol **Test IndexNow** (memverifikasi file `{key}.txt` di domain) dan **Test GSC** (memverifikasi akses ke property) |
+
+Catatan keamanan:
+
+- Private key GSC disimpan **terenkripsi AES-256-GCM** di tabel `settings`, dengan kunci turunan `SESSION_SECRET`. Jika `SESSION_SECRET` diganti, kredensial lama tidak bisa didekripsi dan harus disimpan ulang.
+- API tidak pernah mengembalikan secret ke frontend; `GET /api/settings/gsc` hanya mengirim status `configured`, email, dan `has_private_key`.
+- IndexNow key **boleh** tampil di UI karena sifatnya publik (memang harus ada di file `{key}.txt` di domain).
+- Nilai di `.env` tetap dipakai sebagai **fallback**: data dari UI selalu diprioritaskan; jika kosong, aplikasi membaca environment variable.
+
 ### Menyiapkan IndexNow (Bing, Yandex, Seznam, Naver)
-1. Buat kunci acak 8–128 karakter heksadesimal.
-2. Unggah file `{kunci}.txt` berisi kunci yang sama ke **root domain website WordPress** Anda, sehingga bisa diakses di `https://domain-anda.com/{kunci}.txt`.
-3. Isi `INDEXNOW_KEY` di `.env` / environment Vercel.
+1. Buka form website, klik **Generate** pada field *IndexNow key* (atau isi manual 8–128 karakter `a-z`, `A-Z`, `0-9`, `-`), lalu simpan.
+2. Unggah file `{key}.txt` berisi key yang sama ke **root domain website WordPress** tersebut, sehingga dapat diakses di `https://domain-anda.com/{key}.txt`.
+3. Klik **Test IndexNow** di tabel website — tombol ini mengambil file tersebut dan membandingkan isinya dengan key tersimpan.
+
+Alternatif tanpa UI: isi `INDEXNOW_KEY` di `.env` / environment Vercel (berlaku untuk semua website).
 
 ### Menyiapkan Google Search Console API
 1. Di Google Cloud Console, buat *service account* dan aktifkan **Google Search Console API**.
 2. Buat *key* JSON untuk service account tersebut.
-3. Tambahkan email service account (`...@....iam.gserviceaccount.com`) sebagai **user** pada property Search Console Anda (Full atau Restricted, cukup untuk inspeksi).
-4. Isi `GSC_SERVICE_ACCOUNT_JSON` (seluruh isi JSON dalam satu baris/base64) **atau** `GSC_CLIENT_EMAIL` + `GSC_PRIVATE_KEY`.
-5. Opsional: set `GSC_SITEMAP_URL` jika sitemap bukan `https://domain/sitemap_index.xml` (Yoast/RankMath).
+3. Tambahkan email service account (`...@....iam.gserviceaccount.com`) sebagai **user** pada property Search Console Anda (Full atau Restricted cukup untuk inspeksi).
+4. Buka tab **Pengaturan Index**, tempelkan email + private key (atau JSON utuh), lalu simpan. Klik **Test** untuk memastikan property bisa diakses.
+5. Di form website, isi **GSC site URL** persis seperti di Search Console (mis. `sc-domain:domain-anda.com` atau `https://domain-anda.com/`) dan opsional **GSC sitemap URL** jika sitemap bukan `https://domain/sitemap_index.xml` (Yoast/RankMath).
 
-Jika semua variabel kosong, aplikasi tetap berjalan normal: artikel hanya masuk antrean dengan status `unavailable`, dan tombol Cek index akan menjawab "GSC belum dikonfigurasi".
+Alternatif tanpa UI: isi `GSC_SERVICE_ACCOUNT_JSON` (satu baris/base64) **atau** `GSC_CLIENT_EMAIL` + `GSC_PRIVATE_KEY`, plus `GSC_SITEMAP_URL` bila perlu.
+
+Jika semua kanal dibiarkan kosong, aplikasi tetap berjalan normal: artikel hanya masuk antrean dengan status `unavailable`, dan tombol Cek index akan menjawab "GSC belum dikonfigurasi".
 
 ---
 
@@ -244,3 +267,4 @@ Folder `SEO and GEO system/` berisi dokumen rencana strategis konten SEO + GEO (
 - **Jangan commit folder `data/` atau `node_modules/`** (sudah dikecualikan di `.gitignore`).
 - **Gunakan Application Password WordPress**, bukan password login utama WordPress Anda.
 - Gunakan string acak yang kuat dan unik untuk `SESSION_SECRET` dan `CRON_SECRET` pada lingkungan produksi.
+- **Kredensial GSC yang disimpan lewat UI dienkripsi AES-256-GCM** dengan kunci turunan `SESSION_SECRET`. Jika `SESSION_SECRET` diganti/di-rotate, kredensial lama tidak bisa didekripsi — buka tab **Pengaturan Index** dan simpan ulang.

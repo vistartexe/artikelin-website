@@ -9,6 +9,8 @@ const { findDuplicate, fingerprint } = require('../services/similarityService');
 const indexMonitor = require('../services/indexMonitorService');
 const gsc = require('../services/googleSearchConsole');
 const indexNow = require('../services/indexNowService');
+const settingsStore = require('../services/settingsStore');
+const vault = require('../services/cryptoVault');
 const { createAuthCookie, clearAuthCookie, readUserId } = require('../authCookie');
 
 const router = express.Router();
@@ -207,23 +209,138 @@ router.get('/dashboard', requireAuth, handle(async (req, res) => {
   });
 }));
 
+// IndexNow mensyaratkan key 8-128 karakter [a-zA-Z0-9-] agar bisa jadi nama file.
+const INDEXNOW_KEY_RE = /^[a-zA-Z0-9-]{8,128}$/;
+function invalidIndexNowKey(value) {
+  const key = String(value || '').trim();
+  return key && !INDEXNOW_KEY_RE.test(key)
+    ? 'IndexNow key harus 8-128 karakter, hanya huruf, angka, dan tanda hubung'
+    : null;
+}
+
 router.get('/websites', requireAuth, handle(async (req, res) => {
-  const rows = await db.all('SELECT id, name, url, username, last_status, created_at FROM websites ORDER BY id DESC');
-  res.json(rows);
+  const rows = await db.all(`SELECT id, name, url, username, last_status, created_at,
+      indexnow_key, gsc_site_url, gsc_sitemap_url
+    FROM websites ORDER BY id DESC`);
+  // Secret tidak pernah dikirim ke browser: cukup penanda terisi/belum.
+  res.json(rows.map(({ indexnow_key, ...rest }) => ({
+    ...rest,
+    has_indexnow_key: Boolean(String(indexnow_key || '').trim()),
+  })));
 }));
 
 router.post('/websites', requireAuth, handle(async (req, res) => {
-  const { name, url, username, app_password } = req.body || {};
+  const {
+    name, url, username, app_password,
+    indexnow_key, gsc_site_url, gsc_sitemap_url,
+  } = req.body || {};
   if (!name || !url || !username || !app_password) {
     return res.status(400).json({ error: 'name, url, username, app_password wajib diisi' });
   }
   if (!/^https?:\/\//i.test(url)) {
     return res.status(400).json({ error: 'URL harus diawali http:// atau https://' });
   }
-  const info = await db.run('INSERT INTO websites (name, url, username, app_password) VALUES (?, ?, ?, ?)',
-    [name, url, username, app_password]);
+  const keyError = invalidIndexNowKey(indexnow_key);
+  if (keyError) return res.status(400).json({ error: keyError });
+  const info = await db.run(`INSERT INTO websites
+    (name, url, username, app_password, indexnow_key, gsc_site_url, gsc_sitemap_url)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`,
+    [name, url, username, app_password,
+      String(indexnow_key || '').trim() || null,
+      String(gsc_site_url || '').trim() || null,
+      String(gsc_sitemap_url || '').trim() || null]);
   res.status(201).json({ id: info.lastInsertRowid });
 }));
+
+// Perbarui kredensial kanal index tanpa menyentuh data WordPress.
+router.put('/websites/:id/index-config', requireAuth, handle(async (req, res) => {
+  const site = await db.get('SELECT * FROM websites WHERE id = ?', [req.params.id]);
+  if (!site) return res.status(404).json({ error: 'Website tidak ditemukan' });
+  const { indexnow_key, gsc_site_url, gsc_sitemap_url } = req.body || {};
+  const keyError = invalidIndexNowKey(indexnow_key);
+  if (keyError) return res.status(400).json({ error: keyError });
+
+  await db.run(`UPDATE websites SET
+      indexnow_key = ?, gsc_site_url = ?, gsc_sitemap_url = ?
+    WHERE id = ?`,
+    [
+      typeof indexnow_key === 'string' ? indexnow_key.trim() || null : site.indexnow_key,
+      typeof gsc_site_url === 'string' ? gsc_site_url.trim() || null : site.gsc_site_url,
+      typeof gsc_sitemap_url === 'string' ? gsc_sitemap_url.trim() || null : site.gsc_sitemap_url,
+      site.id,
+    ]);
+  res.json({ ok: true });
+}));
+
+// Verifikasi file {key}.txt di root domain. Tidak memanggil IndexNow API.
+router.post('/websites/:id/test-indexnow', requireAuth, handle(async (req, res) => {
+  const site = await db.get('SELECT * FROM websites WHERE id = ?', [req.params.id]);
+  if (!site) return res.status(404).json({ error: 'Website tidak ditemukan' });
+  res.json(await indexNow.verifyKey(site.url, site));
+}));
+
+// Verifikasi service account punya akses ke property Search Console website ini.
+router.post('/websites/:id/test-gsc', requireAuth, handle(async (req, res) => {
+  const site = await db.get('SELECT * FROM websites WHERE id = ?', [req.params.id]);
+  if (!site) return res.status(404).json({ error: 'Website tidak ditemukan' });
+  if (!(await gsc.isConfigured())) {
+    return res.json({ ok: false, message: 'Service account Search Console belum dikonfigurasi. Simpan dulu di tab Pengaturan.' });
+  }
+  const siteUrl = String(site.gsc_site_url || '').trim() || (() => {
+    try { return new URL(site.url).origin + '/'; } catch { return ''; }
+  })();
+  if (!siteUrl) return res.status(400).json({ error: 'URL website tidak valid' });
+  res.json(await gsc.verifyAccess(siteUrl));
+}));
+
+// ---------- Pengaturan global (service account Search Console) ----------
+router.get('/settings/gsc', requireAuth, handle(async (req, res) => {
+  const cfg = await gsc.config();
+  const creds = gsc.parseCredentials(cfg);
+  res.json({
+    configured: Boolean(creds),
+    email: creds?.email || '',
+    source: cfg.source,
+    has_json: Boolean(cfg.json),
+    has_private_key: Boolean(cfg.key),
+    sitemap_url: cfg.sitemapUrl || '',
+    encryption: vault.isAvailable() ? 'aes-256-gcm' : 'plain',
+  });
+}));
+
+router.put('/settings/gsc', requireAuth, handle(async (req, res) => {
+  const { service_account_json, client_email, private_key, sitemap_url } = req.body || {};
+
+  if (service_account_json !== undefined && String(service_account_json).trim()) {
+    const raw = String(service_account_json).trim();
+    const parsed = gsc.parseCredentials({ json: raw });
+    if (!parsed) {
+      return res.status(400).json({ error: 'JSON service account tidak valid. Pastikan berisi client_email dan private_key.' });
+    }
+  } else if (private_key !== undefined && String(private_key).trim()) {
+    const email = String(client_email || '').trim();
+    if (!email) return res.status(400).json({ error: 'client_email wajib diisi bersama private_key' });
+    if (!gsc.parseCredentials({ email, key: private_key })) {
+      return res.status(400).json({ error: 'private_key tidak terbaca sebagai kunci RSA' });
+    }
+  }
+
+  await settingsStore.saveGscConfig({
+    service_account_json,
+    client_email,
+    private_key,
+    sitemap_url,
+  });
+  const cfg = await gsc.config();
+  const creds = gsc.parseCredentials(cfg);
+  res.json({ ok: true, configured: Boolean(creds), email: creds?.email || '', source: cfg.source });
+}));
+
+router.delete('/settings/gsc', requireAuth, handle(async (req, res) => {
+  await settingsStore.clearGscConfig();
+  res.json({ ok: true });
+}));
+
 
 router.post('/websites/:id/test', requireAuth, handle(async (req, res) => {
   const site = await db.get('SELECT * FROM websites WHERE id = ?', [req.params.id]);
@@ -515,7 +632,7 @@ router.post('/articles/:id/resubmit-index', requireAuth, handle(async (req, res)
   if (!article) return res.status(404).json({ error: 'Artikel tidak ditemukan' });
   if (!article.wp_link) return res.status(400).json({ error: 'Artikel belum punya URL WordPress' });
   await indexMonitor.enqueue(article.wp_link, { websiteId: article.website_id, articleId: article.id });
-  const results = await indexMonitor.push(article.wp_link);
+  const results = await indexMonitor.push(article.wp_link, article.website_id);
   res.json({ ok: true, url: article.wp_link, results });
 }));
 

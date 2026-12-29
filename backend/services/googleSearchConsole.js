@@ -1,22 +1,26 @@
 // Klien Google Search Console API (URL Inspection + Sitemaps) memakai service account.
 // Tidak perlu dependency tambahan: JWT RS256 ditandatangani dengan crypto bawaan Node.
+//
+// Kredensial dibaca dari tabel settings (input lewat UI) dan .env sebagai fallback.
+// Token OAuth di-cache terpisah per email service account.
 const crypto = require('crypto');
+const settingsStore = require('./settingsStore');
 
 const SCOPE = 'https://www.googleapis.com/auth/webmasters';
 const TOKEN_URL = 'https://oauth2.googleapis.com/token';
 const INSPECT_URL = 'https://searchconsole.googleapis.com/v1/urlInspection/index:inspect';
 const WEBMASTERS_BASE = 'https://www.googleapis.com/webmasters/v3';
 
-let cachedToken = { value: '', expiresAt: 0 };
+const tokenCache = new Map();
 
 function normalizePrivateKey(value) {
   return String(value || '').replace(/\\n/g, '\n').trim();
 }
 
-function loadCredentials() {
-  const raw = process.env.GSC_SERVICE_ACCOUNT_JSON || '';
-  if (raw.trim()) {
-    let json = raw.trim();
+function parseCredentials(config) {
+  const raw = String(config?.json || '').trim();
+  if (raw) {
+    let json = raw;
     if (!json.startsWith('{')) {
       try { json = Buffer.from(json, 'base64').toString('utf8'); } catch { return null; }
     }
@@ -29,14 +33,23 @@ function loadCredentials() {
       return null;
     }
   }
-  const email = process.env.GSC_CLIENT_EMAIL;
-  const key = normalizePrivateKey(process.env.GSC_PRIVATE_KEY);
+  const email = String(config?.email || '').trim();
+  const key = normalizePrivateKey(config?.key);
   if (email && key) return { email, key };
   return null;
 }
 
-function isConfigured() {
-  return Boolean(loadCredentials());
+// Konfigurasi efektif (database > .env). Dipakai juga oleh UI status.
+function config() {
+  return settingsStore.gscConfig();
+}
+
+async function loadCredentials() {
+  return parseCredentials(await config());
+}
+
+async function isConfigured() {
+  return Boolean(await loadCredentials());
 }
 
 function base64url(input) {
@@ -44,9 +57,11 @@ function base64url(input) {
 }
 
 async function getAccessToken() {
-  if (cachedToken.value && cachedToken.expiresAt > Date.now() + 60_000) return cachedToken.value;
-  const creds = loadCredentials();
-  if (!creds) throw new Error('Service account Google belum dikonfigurasi (GSC_SERVICE_ACCOUNT_JSON / GSC_CLIENT_EMAIL + GSC_PRIVATE_KEY)');
+  const creds = await loadCredentials();
+  if (!creds) throw new Error('Service account Google belum dikonfigurasi. Isi di tab Pengaturan atau lewat GSC_SERVICE_ACCOUNT_JSON / GSC_CLIENT_EMAIL + GSC_PRIVATE_KEY.');
+
+  const cached = tokenCache.get(creds.email);
+  if (cached && cached.expiresAt > Date.now() + 60_000) return cached.value;
 
   const now = Math.floor(Date.now() / 1000);
   const header = base64url(JSON.stringify({ alg: 'RS256', typ: 'JWT' }));
@@ -67,7 +82,7 @@ async function getAccessToken() {
   });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error_description || data.error || `OAuth Google gagal (${res.status})`);
-  cachedToken = { value: data.access_token, expiresAt: Date.now() + (data.expires_in || 3600) * 1000 };
+  tokenCache.set(creds.email, { value: data.access_token, expiresAt: Date.now() + (data.expires_in || 3600) * 1000 });
   return data.access_token;
 }
 
@@ -83,22 +98,30 @@ async function apiFetch(url, options = {}) {
   return { ok: res.ok, status: res.status, data };
 }
 
-function describeError(result) {
-  const detail = result?.data && typeof result.data === 'object' ? result.data.error?.message || result.data.message : '';
+function describeError(result, email = '') {
+  const detail = result?.data && typeof result.data === 'object'
+    ? result.data.error?.message || result.data.message
+    : '';
   if (result.status === 401 || result.status === 403) {
-    return `Akses Search Console ditolak (${result.status}). Tambahkan ${loadCredentials()?.email || 'service account'} sebagai user property di Search Console. ${detail || ''}`.trim();
+    return `Akses Search Console ditolak (${result.status}). Tambahkan ${email || 'service account'} sebagai user property di Search Console. ${detail || ''}`.trim();
   }
   return `Google API ${result.status}. ${detail || ''}`.trim();
 }
 
 // Mengembalikan status index satu URL. Read-only; tidak mempercepat index.
 async function inspectUrl(siteUrl, inspectionUrl) {
-  if (!isConfigured()) return { ok: false, status: 0, message: 'GSC_SERVICE_ACCOUNT belum diset' };
-  const result = await apiFetch(INSPECT_URL, {
-    method: 'POST',
-    body: JSON.stringify({ inspectionUrl, siteUrl, languageCode: 'id' }),
-  });
-  if (!result.ok) return { ok: false, status: result.status, message: describeError(result), data: result.data };
+  const creds = await loadCredentials();
+  if (!creds) return { ok: false, status: 0, message: 'Service account Search Console belum dikonfigurasi' };
+  let result;
+  try {
+    result = await apiFetch(INSPECT_URL, {
+      method: 'POST',
+      body: JSON.stringify({ inspectionUrl, siteUrl, languageCode: 'id' }),
+    });
+  } catch (err) {
+    return { ok: false, status: 0, message: err.message };
+  }
+  if (!result.ok) return { ok: false, status: result.status, message: describeError(result, creds.email), data: result.data };
   const r = result.data?.inspectionResult?.indexStatusResult || {};
   return {
     ok: true,
@@ -116,11 +139,54 @@ async function inspectUrl(siteUrl, inspectionUrl) {
 }
 
 async function submitSitemap(siteUrl, sitemapUrl) {
-  if (!isConfigured()) return { ok: false, status: 0, message: 'GSC_SERVICE_ACCOUNT belum diset' };
+  const creds = await loadCredentials();
+  if (!creds) return { ok: false, status: 0, message: 'Service account Search Console belum dikonfigurasi' };
   const url = `${WEBMASTERS_BASE}/sites/${encodeURIComponent(siteUrl)}/sitemaps/${encodeURIComponent(sitemapUrl)}`;
-  const result = await apiFetch(url, { method: 'PUT' });
-  if (!result.ok) return { ok: false, status: result.status, message: describeError(result) };
-  return { ok: true, status: result.status, message: 'Sitemap dikirim ke Search Console' };
+  try {
+    const result = await apiFetch(url, { method: 'PUT' });
+    if (!result.ok) return { ok: false, status: result.status, message: describeError(result, creds.email) };
+    return { ok: true, status: result.status, message: 'Sitemap dikirim ke Search Console' };
+  } catch (err) {
+    return { ok: false, status: 0, message: err.message };
+  }
 }
 
-module.exports = { isConfigured, inspectUrl, submitSitemap, loadCredentials, getAccessToken };
+// Uji kredensial: pastikan token bisa dibuat dan property dapat diakses.
+async function verifyAccess(siteUrl) {
+  const creds = await loadCredentials();
+  if (!creds) return { ok: false, message: 'Service account Search Console belum dikonfigurasi' };
+  let token;
+  try {
+    token = await getAccessToken();
+  } catch (err) {
+    return { ok: false, message: err.message };
+  }
+  const url = `${WEBMASTERS_BASE}/sites/${encodeURIComponent(siteUrl)}`;
+  try {
+    const res = await fetch(url, { headers: { Authorization: `Bearer ${token}` } });
+    if (!res.ok) {
+      const data = await res.json().catch(() => ({}));
+      return { ok: false, email: creds.email, message: describeError({ status: res.status, data }, creds.email) };
+    }
+    const data = await res.json().catch(() => ({}));
+    return {
+      ok: true,
+      email: creds.email,
+      permissionLevel: data.permissionLevel || 'unknown',
+      message: `${creds.email} punya akses ${data.permissionLevel || 'unknown'} ke ${siteUrl}`,
+    };
+  } catch (err) {
+    return { ok: false, email: creds.email, message: `Google API tidak terjangkau: ${err.message}` };
+  }
+}
+
+module.exports = {
+  config,
+  loadCredentials,
+  isConfigured,
+  getAccessToken,
+  inspectUrl,
+  submitSitemap,
+  verifyAccess,
+  parseCredentials,
+};

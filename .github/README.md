@@ -69,6 +69,8 @@ artikelin-website/
 │       ├── geminiService.js              # Gemini API prompt & JSON generation
 │       ├── seoGeoEngine.js               # 18-point SEO & GEO scoring engine
 │       ├── similarityService.js          # Shingle fingerprint & near-duplicate detection
+│       ├── cryptoVault.js                # AES-256-GCM encryption for stored credentials
+│       ├── settingsStore.js              # GSC credential resolution (database → env fallback)
 │       ├── googleSearchConsole.js        # GSC URL Inspection & Sitemaps API (service account)
 │       ├── indexNowService.js            # IndexNow push client (Bing/Yandex)
 │       ├── indexMonitorService.js        # Index queue, push & periodic status checks
@@ -155,9 +157,9 @@ artikelin-website/
 | `DATABASE_SSL` | Optional | Set to `false` to disable SSL when connecting to a local PostgreSQL instance. |
 | `SUPABASE_URL` | Optional | Supabase project URL for frontend Realtime updates. |
 | `SUPABASE_ANON_KEY` | Optional | Supabase anon key for frontend Realtime updates. |
-| `INDEXNOW_KEY` | Optional | IndexNow key (8–128 hex chars). Enables instant pushes to Bing/Yandex. |
+| `INDEXNOW_KEY` | Optional | Global IndexNow key (8–128 chars of `a-z`, `A-Z`, `0-9`, `-`). Fallback for websites without their own key — usually set from the **Pengaturan Index** tab or the website form. |
 | `INDEXNOW_KEY_LOCATION` | Optional | Override the key file URL (default: `https://{host}/{key}.txt`). |
-| `GSC_SERVICE_ACCOUNT_JSON` | Optional | Full service account JSON on one line (or base64). Alternative: `GSC_CLIENT_EMAIL` + `GSC_PRIVATE_KEY`. |
+| `GSC_SERVICE_ACCOUNT_JSON` | Optional | Full service account JSON on one line (or base64). Alternative: `GSC_CLIENT_EMAIL` + `GSC_PRIVATE_KEY`. Fallback when credentials are not stored through the UI. |
 | `GSC_CLIENT_EMAIL` | Optional | Service account `client_email` when not using the full JSON. |
 | `GSC_PRIVATE_KEY` | Optional | Service account `private_key` (`\n` escapes are accepted). |
 | `GSC_SITEMAP_URL` | Optional | Sitemap URL re-submitted to GSC (default: `https://{host}/sitemap_index.xml`). |
@@ -195,24 +197,45 @@ flowchart LR
   F -->|Crawled - currently not indexed| H[Flag as needs refresh]
 ```
 
-1. **On publish** (`POST /articles/:id/draft` or the cron job) the article is queued in `index_submissions`, pushed to IndexNow (when `INDEXNOW_KEY` is set), and its sitemap is re-submitted to GSC (when GSC credentials are set). A failing channel never fails the WordPress publish.
+1. **On publish** (`POST /articles/:id/draft` or the cron job) the article is queued in `index_submissions`, pushed to IndexNow (when the channel is enabled), and its sitemap is re-submitted to GSC (when GSC credentials are available). A failing channel never fails the WordPress publish.
 2. **Each cron tick** also inspects up to 2 due URLs via the URL Inspection API.
 3. **Article table actions:** `Cek index` (inspect one URL) and `Kirim ulang` (re-push IndexNow + sitemap).
 4. **Monitoring endpoints:** `GET /api/index/status` and `GET /api/index/submissions`.
 
+### Configuring through the UI (recommended)
+
+Index channel credentials can be entered inside the app — no `.env` edits required:
+
+| Where | What you configure |
+| --- | --- |
+| **Pengaturan Index** tab (sidebar) | Global GSC service account (`client_email` + `private_key`, or the whole JSON), default sitemap URL, a **Test** button for property access, and **Hapus kredensial** to clear it |
+| **Website** form → *Kanal Index* fieldset | Per-website `IndexNow key` (with a **Generate** button), `GSC site URL`, and `GSC sitemap URL` |
+| **Website** table | **Test IndexNow** (fetches and compares `{key}.txt` on the domain) and **Test GSC** (verifies access to the property) |
+
+Security notes:
+
+- The GSC private key is stored **encrypted with AES-256-GCM** in the `settings` table, using a key derived from `SESSION_SECRET`. Changing `SESSION_SECRET` makes stored secrets undecryptable, so they must be saved again.
+- Secrets are never returned to the frontend; `GET /api/settings/gsc` only exposes `configured`, the email, and `has_private_key`.
+- The IndexNow key **is** shown in the UI on purpose — it is public by design (it must live in `{key}.txt` on the domain).
+- Environment variables remain a **fallback**: values from the UI win, and the app reads the env var when a field is empty.
+
 ### IndexNow setup (Bing, Yandex, Seznam, Naver)
-1. Generate a random key of 8–128 hex characters.
-2. Upload `{key}.txt` containing that key to the **root of your WordPress domain**, reachable at `https://your-domain.com/{key}.txt`.
-3. Set `INDEXNOW_KEY` in `.env` / Vercel environment variables.
+1. In the website form click **Generate** next to *IndexNow key* (or type 8–128 chars of `a-z`, `A-Z`, `0-9`, `-`) and save.
+2. Upload `{key}.txt` containing that same key to the **root of that WordPress domain**, reachable at `https://your-domain.com/{key}.txt`.
+3. Click **Test IndexNow** in the website table — it downloads that file and compares it with the stored key.
+
+Without the UI: set `INDEXNOW_KEY` in `.env` / Vercel environment variables (applies to every website).
 
 ### Google Search Console API setup
 1. In Google Cloud Console create a service account and enable the **Google Search Console API**.
 2. Create a JSON key for that service account.
 3. Add the service account email (`...@....iam.gserviceaccount.com`) as a **user** on your Search Console property (Full or Restricted is enough for inspection).
-4. Set `GSC_SERVICE_ACCOUNT_JSON` (whole JSON on one line, or base64) **or** `GSC_CLIENT_EMAIL` + `GSC_PRIVATE_KEY`.
-5. Optional: set `GSC_SITEMAP_URL` when the sitemap is not `https://domain/sitemap_index.xml` (Yoast/RankMath).
+4. Open the **Pengaturan Index** tab, paste the email + private key (or the whole JSON), save, then click **Test** to confirm the property is reachable.
+5. In the website form fill **GSC site URL** exactly as shown in Search Console (e.g. `sc-domain:your-domain.com` or `https://your-domain.com/`) and optionally **GSC sitemap URL** when the sitemap is not `https://domain/sitemap_index.xml` (Yoast/RankMath).
 
-With none of these variables set the app still runs: URLs stay queued with status `unavailable` and the check action replies "GSC belum dikonfigurasi".
+Without the UI: set `GSC_SERVICE_ACCOUNT_JSON` (one line, or base64) **or** `GSC_CLIENT_EMAIL` + `GSC_PRIVATE_KEY`, plus `GSC_SITEMAP_URL` when needed.
+
+With every channel left empty the app still runs: URLs stay queued with status `unavailable` and the check action replies "GSC belum dikonfigurasi".
 
 ---
 
@@ -245,3 +268,4 @@ The `SEO and GEO system/` directory contains a strategic SEO + GEO content plan 
 - **Never commit `data/` or `node_modules/`** (already excluded in `.gitignore`).
 - **Use WordPress Application Passwords** instead of your primary WordPress login password.
 - Use strong, unique random strings for `SESSION_SECRET` and `CRON_SECRET` in production.
+- **GSC credentials saved through the UI are encrypted with AES-256-GCM** using a key derived from `SESSION_SECRET`. Rotating `SESSION_SECRET` makes stored credentials undecryptable — reopen the **Pengaturan Index** tab and save them again.

@@ -12,59 +12,77 @@ function isoNow() {
   return new Date().toISOString();
 }
 
+async function getSite(websiteId) {
+  if (!websiteId) return null;
+  return db.get('SELECT * FROM websites WHERE id = ?', [websiteId]);
+}
+
 async function enqueue(url, { websiteId = null, articleId = null } = {}) {
   if (!url) return null;
   let host = '';
   try { host = new URL(url).host; } catch { return null; }
   const siteUrl = `https://${host}/`;
+  const nextCheckAt = new Date(Date.now() + DAY).toISOString();
 
   const existing = await db.get('SELECT * FROM index_submissions WHERE url = ?', [url]);
   if (existing) {
-    await db.run('UPDATE index_submissions SET last_submitted_at=?, next_check_at=?, updated_at=? WHERE id=?',
-      [isoNow(), new Date(Date.now() + DAY).toISOString(), isoNow(), existing.id]);
+    await db.run(`UPDATE index_submissions
+      SET last_submitted_at=?, next_check_at=?, updated_at=?,
+          website_id=COALESCE(?, website_id), article_id=COALESCE(?, article_id)
+      WHERE id=?`,
+      [isoNow(), nextCheckAt, isoNow(), websiteId, articleId, existing.id]);
     return existing.id;
   }
   const info = await db.run(`INSERT INTO index_submissions
     (url, host, site_url, website_id, article_id, status, submit_state, attempts, next_check_at)
     VALUES (?, ?, ?, ?, ?, 'pending', 'queued', 0, ?)`,
-    [url, host, siteUrl, websiteId, articleId, new Date(Date.now() + DAY).toISOString()]);
+    [url, host, siteUrl, websiteId, articleId, nextCheckAt]);
   return info.lastInsertRowid;
 }
 
-// Kirim URL ke kanal yang tersedia. IndexNow instan; sitemap untuk Google.
-async function push(url) {
-  const results = { indexNow: null, sitemap: null };
-  if (indexNow.isConfigured()) results.indexNow = await indexNow.submitUrls([url]);
+// Sitemap yang dikirim ke GSC: kolom website > GSC_SITEMAP_URL > default.
+async function sitemapUrlFor(url, site) {
+  const explicit = String(site?.gsc_sitemap_url || '').trim();
+  if (explicit) return explicit;
+  const cfg = await gsc.config();
+  if (cfg.sitemapUrl) return cfg.sitemapUrl;
+  try {
+    return `https://${new URL(url).host}/sitemap_index.xml`;
+  } catch {
+    return '';
+  }
+}
 
-  if (gsc.isConfigured()) {
-    let sitemapUrl = '';
-    try {
-      const host = new URL(url).host;
-      sitemapUrl = process.env.GSC_SITEMAP_URL || `https://${host}/sitemap_index.xml`;
-    } catch {}
-    if (sitemapUrl) results.sitemap = await gsc.submitSitemap(new URL(url).origin + '/', sitemapUrl);
+// Kirim URL ke kanal yang tersedia. IndexNow instan; sitemap untuk Google.
+async function push(url, websiteId = null) {
+  const site = await getSite(websiteId);
+  const results = { indexNow: null, sitemap: null };
+
+  if (indexNow.isConfigured(site)) {
+    results.indexNow = await indexNow.submitUrls([url], site);
+  }
+
+  if (await gsc.isConfigured()) {
+    const sitemapUrl = await sitemapUrlFor(url, site);
+    const siteUrl = site?.gsc_site_url?.trim() || (() => { try { return new URL(url).origin + '/'; } catch { return ''; } })();
+    if (sitemapUrl && siteUrl) results.sitemap = await gsc.submitSitemap(siteUrl, sitemapUrl);
   }
 
   const okAny = results.indexNow?.ok || results.sitemap?.ok;
   const anyChannel = Boolean(results.indexNow || results.sitemap);
   const state = okAny ? 'sent' : anyChannel ? 'failed' : 'no_channel';
+  const error = okAny ? null : [results.indexNow?.message, results.sitemap?.message].filter(Boolean).join(' ') || null;
+
   await db.run(`UPDATE index_submissions
-    SET submit_state=?, last_submitted_at=?, updated_at=?,
-        error=CASE WHEN ? THEN NULL ELSE error END
+    SET submit_state=?, last_submitted_at=?, updated_at=?, error=COALESCE(?, error)
     WHERE url=?`,
-    [
-      state,
-      isoNow(),
-      isoNow(),
-      okAny ? 1 : 0,
-      url,
-    ]);
+    [state, isoNow(), isoNow(), error, url]);
   return results;
 }
 
 // Cek status index URL ke GSC. Read-only.
 async function check(row) {
-  if (!gsc.isConfigured()) {
+  if (!(await gsc.isConfigured())) {
     await db.run("UPDATE index_submissions SET status='unavailable', next_check_at=NULL, updated_at=? WHERE id=?",
       [isoNow(), row.id]);
     return { skipped: true, reason: 'GSC belum dikonfigurasi' };
@@ -82,7 +100,9 @@ async function check(row) {
 
   const verdict = result.verdict; // PASS | PARTIAL | FAIL | NEUTRAL
   const indexed = result.indexed;
-  const resolved = indexed || result.coverageState === 'Excluded by ‘noindex’ tag'
+  const resolved = indexed
+    || result.coverageState === "Excluded by 'noindex' tag"
+    || result.coverageState === 'Excluded by ‘noindex’ tag'
     || result.indexingState === 'BLOCKED_BY_META_TAG'
     || attempts >= 5;
 
@@ -106,10 +126,10 @@ async function check(row) {
     ]);
 
   if (needsRefresh && row.article_id) {
-    await db.run("UPDATE articles SET needs_refresh=1 WHERE id=?", [row.article_id]);
+    await db.run('UPDATE articles SET needs_refresh=1 WHERE id=?', [row.article_id]);
   }
   if (indexed && row.article_id) {
-    await db.run("UPDATE articles SET needs_refresh=0 WHERE id=?", [row.article_id]);
+    await db.run('UPDATE articles SET needs_refresh=0 WHERE id=?', [row.article_id]);
   }
   return { ok: true, status, coverageState: result.coverageState, indexed };
 }
@@ -135,13 +155,20 @@ async function processDue(limit = 2) {
 
 async function stats() {
   const count = async (sql, params = []) => Number((await db.get(sql, params))?.n || 0);
+  const sites = await db.all('SELECT id, indexnow_key FROM websites');
   return {
     total: await count('SELECT COUNT(*) n FROM index_submissions'),
     indexed: await count("SELECT COUNT(*) n FROM index_submissions WHERE status='indexed'"),
     notIndexed: await count("SELECT COUNT(*) n FROM index_submissions WHERE status='not_indexed'"),
     pending: await count("SELECT COUNT(*) n FROM index_submissions WHERE status IS NULL OR status IN ('pending','unknown')"),
     needsRefresh: await count('SELECT COUNT(*) n FROM articles WHERE needs_refresh=1'),
-    configured: { gsc: gsc.isConfigured(), indexnow: indexNow.isConfigured() },
+    configured: {
+      gsc: await gsc.isConfigured(),
+      // Global .env fallback dihitung juga agar status lama tidak menyesatkan.
+      indexnow: indexNow.isConfigured(),
+      indexnowSites: sites.filter(s => indexNow.isConfigured(s)).length,
+      indexnowEnv: Boolean(String(process.env.INDEXNOW_KEY || '').trim()),
+    },
   };
 }
 
@@ -152,7 +179,7 @@ async function afterPublish(article) {
   const url = article.wp_link;
   try {
     const id = await enqueue(url, { websiteId: article.website_id, articleId: article.id });
-    const results = await push(url);
+    const results = await push(url, article.website_id);
     return { ok: true, id, results };
   } catch (err) {
     return { ok: false, error: err.message };
