@@ -69,18 +69,17 @@ function tableSkeleton(columns, rows = 5) {
     </tr>`).join('');
 }
 
-function getBulkScopeElements(scope) {
-  const rowsId = scope === 'jobs' ? 'job-rows' : 'article-rows';
+function getArticleBulkElements() {
   return {
-    rows: document.getElementById(rowsId),
-    selectAll: document.getElementById(`${scope}-select-all`),
-    bar: document.getElementById(`${scope}-bulk-bar`),
-    count: document.getElementById(`${scope}-bulk-count`),
+    rows: document.getElementById('article-rows'),
+    selectAll: document.getElementById('articles-select-all'),
+    bar: document.getElementById('articles-bulk-bar'),
+    count: document.getElementById('articles-bulk-count'),
   };
 }
 
-function syncBulkBar(scope) {
-  const { rows, selectAll, bar, count } = getBulkScopeElements(scope);
+function syncArticlesBulkBar() {
+  const { rows, selectAll, bar, count } = getArticleBulkElements();
   if (!rows || !selectAll || !bar || !count) return;
   const boxes = Array.from(rows.querySelectorAll('input.row-check'));
   const checked = boxes.filter(box => box.checked);
@@ -91,11 +90,11 @@ function syncBulkBar(scope) {
   bar.classList.toggle('hidden', checked.length === 0);
 }
 
-function clearBulkSelection(scope) {
-  const { rows } = getBulkScopeElements(scope);
+function clearArticlesBulkSelection() {
+  const { rows } = getArticleBulkElements();
   if (!rows) return;
   rows.querySelectorAll('input.row-check').forEach(box => { box.checked = false; });
-  syncBulkBar(scope);
+  syncArticlesBulkBar();
 }
 
 function kpiSkeleton() {
@@ -130,31 +129,27 @@ document.addEventListener('keydown', (e) => {
 });
 
 document.addEventListener('change', (e) => {
-  if (e.target.id === 'jobs-select-all' || e.target.id === 'articles-select-all') {
-    const scope = e.target.id === 'jobs-select-all' ? 'jobs' : 'articles';
-    const { rows } = getBulkScopeElements(scope);
+  if (e.target.id === 'articles-select-all') {
+    const { rows } = getArticleBulkElements();
     if (!rows) return;
     rows.querySelectorAll('input.row-check').forEach(box => { box.checked = e.target.checked; });
-    syncBulkBar(scope);
+    syncArticlesBulkBar();
     return;
   }
   if (e.target.classList?.contains('row-check')) {
-    const scope = e.target.closest('#job-rows') ? 'jobs' : 'articles';
-    syncBulkBar(scope);
+    syncArticlesBulkBar();
   }
 });
 
 document.addEventListener('click', async (e) => {
-  const clearScope = e.target.closest?.('[data-bulk-clear]')?.dataset.bulkClear;
-  if (clearScope) {
-    clearBulkSelection(clearScope);
+  if (e.target.closest?.('[data-bulk-clear]')) {
+    clearArticlesBulkSelection();
     return;
   }
 
   const bulkDeleteBtn = e.target.closest?.('[data-bulk-delete]');
   if (bulkDeleteBtn) {
-    const scope = bulkDeleteBtn.dataset.bulkDelete;
-    const { rows } = getBulkScopeElements(scope);
+    const { rows } = getArticleBulkElements();
     const ids = Array.from(rows?.querySelectorAll('input.row-check:checked') || [])
       .map(box => Number(box.dataset.selectArticle))
       .filter(Boolean);
@@ -168,8 +163,7 @@ document.addEventListener('click', async (e) => {
       toast(skippedCount
         ? `${deletedCount} artikel dihapus, ${skippedCount} dilewati`
         : `${deletedCount} artikel berhasil dihapus dari antrean`);
-      if (scope === 'jobs') await loaders.dashboard();
-      else await loadArticles();
+      await loadArticles();
     } catch (err) {
       toast(err.message);
     } finally {
@@ -190,11 +184,7 @@ document.addEventListener('click', async (e) => {
     try {
       await api(`/articles/${deleteId}`, { method: 'DELETE' });
       toast('Artikel berhasil dihapus dari antrean');
-      if (document.querySelector('.tab[data-tab="dashboard"]')?.classList.contains('active')) {
-        await loaders.dashboard();
-      } else {
-        await loadArticles();
-      }
+      await loadArticles();
     } catch (err) {
       toast(err.message);
       deleteBtn.disabled = false;
@@ -297,8 +287,7 @@ sidebarExpand.addEventListener('click', toggleSidebar);
 const loaders = {
   dashboard: async () => {
     kpiSkeleton();
-    $('#job-rows').innerHTML = tableSkeleton(7, 5);
-    syncBulkBar('jobs');
+    $('#job-rows').innerHTML = tableSkeleton(6, 5);
     try {
       await api('/cron/process-scheduled', { method: 'POST', body: {} });
     } catch (err) {
@@ -335,18 +324,10 @@ const loaders = {
     $('#job-rows').innerHTML = visibleJobs.map(j => {
       const [cls, label] = statusLabel[j.status] || ['neutral', j.status];
       const previewId = j.generated_article_id || j.published_article_id;
-      const isQueued = j.status === 'queued' && previewId;
-      const checkCell = isQueued
-        ? `<input type="checkbox" class="row-check" data-select-article="${previewId}" aria-label="Pilih ${esc(j.keyword)}">`
-        : '';
-      const deleteAction = isQueued
-        ? `<button type="button" class="btn small danger" data-delete-article="${previewId}" data-delete-keyword="${esc(j.keyword)}">Hapus</button>`
-        : '';
       const result = previewId
-        ? resultActions(previewId, j.article_wp_link, deleteAction)
+        ? resultActions(previewId, j.article_wp_link)
         : esc(j.error || '-');
       return `<tr>
-        <td class="col-check">${checkCell}</td>
         <td>${previewId || '-'}</td>
         <td>${esc(j.keyword)}</td>
         <td>${esc(j.website_name || '-')}</td>
@@ -354,8 +335,7 @@ const loaders = {
         <td><span class="badge ${cls}">${label}</span></td>
         <td>${result}</td>
       </tr>`;
-    }).join('') || '<tr><td colspan="7" class="empty-row">Tidak ada keyword pada filter ini</td></tr>';
-    syncBulkBar('jobs');
+    }).join('') || '<tr><td colspan="6" class="empty-row">Tidak ada keyword pada filter ini</td></tr>';
   },
   websites: loadWebsites,
   generate: loadWebsiteOptions,
@@ -583,7 +563,7 @@ function renderPreview(a) {
 // ---------- Articles ----------
 async function loadArticles() {
   $('#article-rows').innerHTML = tableSkeleton(10, 5);
-  syncBulkBar('articles');
+  syncArticlesBulkBar();
   const rows = await api('/articles');
   $('#article-rows').innerHTML = rows.map(a => {
     const isQueued = a.status === 'generated';
@@ -606,7 +586,7 @@ async function loadArticles() {
           : ''))}</td>
     </tr>`;
   }).join('') || '<tr><td colspan="10" class="empty-row">Belum ada artikel</td></tr>';
-  syncBulkBar('articles');
+  syncArticlesBulkBar();
 }
 
 $('#article-rows').addEventListener('click', async (e) => {

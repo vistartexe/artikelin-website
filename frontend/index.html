@@ -4,7 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Artikelin</title>
-  <link rel="stylesheet" href="/css/style.css?v=6">
+  <link rel="stylesheet" href="/css/style.css?v=7">
 </head>
 <body>
   <a href="#main-content" class="skip-link">Lewati ke konten</a>
@@ -159,17 +159,10 @@
               <button type="button" class="filter-btn" data-job-filter="Terpublish">Terpublish</button>
             </div>
           </div>
-          <div id="jobs-bulk-bar" class="bulk-bar hidden" aria-live="polite">
-            <span class="bulk-count"><strong id="jobs-bulk-count">0</strong> artikel dipilih</span>
-            <div class="row-actions">
-              <button type="button" class="btn small ghost" data-bulk-clear="jobs">Batal</button>
-              <button type="button" class="btn small danger" data-bulk-delete="jobs">Hapus terpilih</button>
-            </div>
-          </div>
           <div class="table-wrap">
             <table>
-              <thead><tr><th class="col-check"><input type="checkbox" id="jobs-select-all" aria-label="Pilih semua artikel menunggu"></th><th>ID</th><th>Keyword</th><th>Website</th><th>Jadwal (WIB)</th><th>Status</th><th>Hasil</th></tr></thead>
-              <tbody id="job-rows"><tr><td colspan="7" class="empty-row">Memuat jadwal...</td></tr></tbody>
+              <thead><tr><th>ID</th><th>Keyword</th><th>Website</th><th>Jadwal (WIB)</th><th>Status</th><th>Hasil</th></tr></thead>
+              <tbody id="job-rows"><tr><td colspan="6" class="empty-row">Memuat jadwal...</td></tr></tbody>
             </table>
           </div>
         </div>
@@ -327,6 +320,6 @@
   </section>
 
   <script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
-  <script src="/js/app.js?v=6"></script>
+  <script src="/js/app.js?v=7"></script>
 </body>
 </html>

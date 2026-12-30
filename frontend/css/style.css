@@ -485,11 +485,6 @@ th.col-check, td.col-check { width: 42px; padding-left: 14px; padding-right: 6px
   color: var(--ink);
   font-size: 13px;
 }
-.jobs-panel .bulk-bar {
-  margin: 0;
-  border-width: 0 0 1px 0;
-  border-radius: 0;
-}
 .bulk-count strong { font-variant-numeric: tabular-nums; }
 #tab-articles td:nth-child(3) { min-width: 120px; }
 .row-actions { display: inline-flex; gap: 6px; justify-content: center; }
