@@ -542,6 +542,27 @@ router.put('/articles/:id', requireAuth, handle(async (req, res) => {
   res.json(await getArticle(row.id));
 }));
 
+router.delete('/articles/:id', requireAuth, handle(async (req, res) => {
+  const row = await getArticle(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Artikel tidak ditemukan' });
+  if (row.status !== 'generated' || row.wp_post_id) {
+    return res.status(409).json({ error: 'Hanya artikel yang masih mengantre (Menunggu) yang dapat dihapus.' });
+  }
+  const activeJob = await db.get(
+    `SELECT id, status FROM article_jobs
+      WHERE (generated_article_id = ? OR published_article_id = ?)
+        AND status IN ('processing', 'published')
+      LIMIT 1`,
+    [row.id, row.id]
+  );
+  if (activeJob) {
+    return res.status(409).json({ error: 'Artikel sedang diproses atau sudah terpublish dan tidak dapat dihapus.' });
+  }
+  const deleted = await deleteArticleAndLinkedJobs(row.id);
+  if (!deleted) return res.status(404).json({ error: 'Artikel tidak ditemukan' });
+  res.json({ ok: true, id: row.id });
+}));
+
 // Tahan publish bila isi artikel terlalu mirip artikel lain di website yang sama.
 // Near-duplicate adalah penyebab utama status "Crawled - currently not indexed".
 async function assertNotDuplicate(article, override) {

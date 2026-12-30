@@ -101,6 +101,30 @@ document.addEventListener('keydown', (e) => {
 });
 
 document.addEventListener('click', async (e) => {
+  const deleteBtn = e.target.closest?.('[data-delete-article]');
+  if (deleteBtn) {
+    const deleteId = deleteBtn.dataset.deleteArticle;
+    const keyword = deleteBtn.dataset.deleteKeyword || '';
+    const promptText = keyword
+      ? `Hapus artikel "${keyword}" dari antrean?`
+      : 'Hapus artikel ini dari antrean?';
+    if (!confirm(promptText)) return;
+    deleteBtn.disabled = true;
+    try {
+      await api(`/articles/${deleteId}`, { method: 'DELETE' });
+      toast('Artikel berhasil dihapus dari antrean');
+      if (document.querySelector('.tab[data-tab="dashboard"]')?.classList.contains('active')) {
+        await loaders.dashboard();
+      } else {
+        await loadArticles();
+      }
+    } catch (err) {
+      toast(err.message);
+      deleteBtn.disabled = false;
+    }
+    return;
+  }
+
   const articleId = e.target.dataset?.viewArticle;
   if (!articleId) return;
   try {
@@ -233,8 +257,11 @@ const loaders = {
     $('#job-rows').innerHTML = visibleJobs.map(j => {
       const [cls, label] = statusLabel[j.status] || ['neutral', j.status];
       const previewId = j.generated_article_id || j.published_article_id;
+      const deleteAction = j.status === 'queued' && previewId
+        ? `<button type="button" class="btn small danger" data-delete-article="${previewId}" data-delete-keyword="${esc(j.keyword)}">Hapus</button>`
+        : '';
       const result = previewId
-        ? resultActions(previewId, j.article_wp_link)
+        ? resultActions(previewId, j.article_wp_link, deleteAction)
         : esc(j.error || '-');
       return `<tr>
         <td>${previewId || '-'}</td>
@@ -483,7 +510,9 @@ async function loadArticles() {
       <td>${resultActions(a.id, a.wp_link, a.wp_link
         ? `<button class="btn small" data-check-index="${a.id}">Cek index</button>
            <button class="btn small" data-resubmit-index="${a.id}">Kirim ulang</button>`
-        : '')}</td>
+        : (a.status === 'generated'
+          ? `<button type="button" class="btn small danger" data-delete-article="${a.id}" data-delete-keyword="${esc(a.keyword)}">Hapus</button>`
+          : ''))}</td>
     </tr>`).join('') || '<tr><td colspan="9" class="empty-row">Belum ada artikel</td></tr>';
 }
 

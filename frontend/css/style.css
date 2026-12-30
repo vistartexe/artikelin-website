@@ -549,6 +549,15 @@ tbody tr:last-child td { border-bottom: 0; }
 }
 a.btn { text-decoration: none; }
 .btn.ghost { border-color: var(--line); background: transparent; color: var(--ink); }
+.btn.danger {
+  color: var(--bad);
+  border-color: var(--bad-line);
+  background: transparent;
+}
+.btn.danger:hover:not(:disabled) {
+  background: var(--bad-soft);
+  border-color: var(--bad);
+}
 .btn.small { min-height: 30px; padding: 4px 9px; font-size: 12px; }
 .btn:disabled { cursor: wait; opacity: .55; }
 
