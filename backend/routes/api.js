@@ -542,6 +542,45 @@ router.put('/articles/:id', requireAuth, handle(async (req, res) => {
   res.json(await getArticle(row.id));
 }));
 
+router.post('/articles/bulk-delete', requireAuth, handle(async (req, res) => {
+  const rawIds = Array.isArray(req.body?.ids) ? req.body.ids : [];
+  const ids = [...new Set(rawIds.map(v => Number(v)).filter(n => Number.isInteger(n) && n > 0))];
+  if (!ids.length) {
+    return res.status(400).json({ error: 'Pilih minimal satu artikel untuk dihapus.' });
+  }
+
+  const deleted = [];
+  const skipped = [];
+
+  for (const id of ids) {
+    const row = await getArticle(id);
+    if (!row) {
+      skipped.push({ id, reason: 'Artikel tidak ditemukan' });
+      continue;
+    }
+    if (row.status !== 'generated' || row.wp_post_id) {
+      skipped.push({ id, reason: 'Bukan artikel mengantre' });
+      continue;
+    }
+    const activeJob = await db.get(
+      `SELECT id FROM article_jobs
+        WHERE (generated_article_id = ? OR published_article_id = ?)
+          AND status IN ('processing', 'published')
+        LIMIT 1`,
+      [id, id]
+    );
+    if (activeJob) {
+      skipped.push({ id, reason: 'Sedang diproses atau sudah terpublish' });
+      continue;
+    }
+    const ok = await deleteArticleAndLinkedJobs(id);
+    if (ok) deleted.push(id);
+    else skipped.push({ id, reason: 'Gagal menghapus artikel' });
+  }
+
+  res.json({ ok: true, deleted, skipped });
+}));
+
 router.delete('/articles/:id', requireAuth, handle(async (req, res) => {
   const row = await getArticle(req.params.id);
   if (!row) return res.status(404).json({ error: 'Artikel tidak ditemukan' });

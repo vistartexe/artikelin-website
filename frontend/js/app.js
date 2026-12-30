@@ -69,6 +69,35 @@ function tableSkeleton(columns, rows = 5) {
     </tr>`).join('');
 }
 
+function getBulkScopeElements(scope) {
+  const rowsId = scope === 'jobs' ? 'job-rows' : 'article-rows';
+  return {
+    rows: document.getElementById(rowsId),
+    selectAll: document.getElementById(`${scope}-select-all`),
+    bar: document.getElementById(`${scope}-bulk-bar`),
+    count: document.getElementById(`${scope}-bulk-count`),
+  };
+}
+
+function syncBulkBar(scope) {
+  const { rows, selectAll, bar, count } = getBulkScopeElements(scope);
+  if (!rows || !selectAll || !bar || !count) return;
+  const boxes = Array.from(rows.querySelectorAll('input.row-check'));
+  const checked = boxes.filter(box => box.checked);
+  selectAll.disabled = boxes.length === 0;
+  selectAll.checked = boxes.length > 0 && checked.length === boxes.length;
+  selectAll.indeterminate = checked.length > 0 && checked.length < boxes.length;
+  count.textContent = checked.length;
+  bar.classList.toggle('hidden', checked.length === 0);
+}
+
+function clearBulkSelection(scope) {
+  const { rows } = getBulkScopeElements(scope);
+  if (!rows) return;
+  rows.querySelectorAll('input.row-check').forEach(box => { box.checked = false; });
+  syncBulkBar(scope);
+}
+
 function kpiSkeleton() {
   ['stat-websites', 'stat-articles', 'stat-scheduled'].forEach(id => {
     const el = document.getElementById(id);
@@ -100,7 +129,55 @@ document.addEventListener('keydown', (e) => {
   }
 });
 
+document.addEventListener('change', (e) => {
+  if (e.target.id === 'jobs-select-all' || e.target.id === 'articles-select-all') {
+    const scope = e.target.id === 'jobs-select-all' ? 'jobs' : 'articles';
+    const { rows } = getBulkScopeElements(scope);
+    if (!rows) return;
+    rows.querySelectorAll('input.row-check').forEach(box => { box.checked = e.target.checked; });
+    syncBulkBar(scope);
+    return;
+  }
+  if (e.target.classList?.contains('row-check')) {
+    const scope = e.target.closest('#job-rows') ? 'jobs' : 'articles';
+    syncBulkBar(scope);
+  }
+});
+
 document.addEventListener('click', async (e) => {
+  const clearScope = e.target.closest?.('[data-bulk-clear]')?.dataset.bulkClear;
+  if (clearScope) {
+    clearBulkSelection(clearScope);
+    return;
+  }
+
+  const bulkDeleteBtn = e.target.closest?.('[data-bulk-delete]');
+  if (bulkDeleteBtn) {
+    const scope = bulkDeleteBtn.dataset.bulkDelete;
+    const { rows } = getBulkScopeElements(scope);
+    const ids = Array.from(rows?.querySelectorAll('input.row-check:checked') || [])
+      .map(box => Number(box.dataset.selectArticle))
+      .filter(Boolean);
+    if (!ids.length) return;
+    if (!confirm(`Hapus ${ids.length} artikel terpilih dari antrean?`)) return;
+    bulkDeleteBtn.disabled = true;
+    try {
+      const r = await api('/articles/bulk-delete', { method: 'POST', body: { ids } });
+      const deletedCount = r.deleted?.length || 0;
+      const skippedCount = r.skipped?.length || 0;
+      toast(skippedCount
+        ? `${deletedCount} artikel dihapus, ${skippedCount} dilewati`
+        : `${deletedCount} artikel berhasil dihapus dari antrean`);
+      if (scope === 'jobs') await loaders.dashboard();
+      else await loadArticles();
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      bulkDeleteBtn.disabled = false;
+    }
+    return;
+  }
+
   const deleteBtn = e.target.closest?.('[data-delete-article]');
   if (deleteBtn) {
     const deleteId = deleteBtn.dataset.deleteArticle;
@@ -220,7 +297,8 @@ sidebarExpand.addEventListener('click', toggleSidebar);
 const loaders = {
   dashboard: async () => {
     kpiSkeleton();
-    $('#job-rows').innerHTML = tableSkeleton(6, 5);
+    $('#job-rows').innerHTML = tableSkeleton(7, 5);
+    syncBulkBar('jobs');
     try {
       await api('/cron/process-scheduled', { method: 'POST', body: {} });
     } catch (err) {
@@ -257,13 +335,18 @@ const loaders = {
     $('#job-rows').innerHTML = visibleJobs.map(j => {
       const [cls, label] = statusLabel[j.status] || ['neutral', j.status];
       const previewId = j.generated_article_id || j.published_article_id;
-      const deleteAction = j.status === 'queued' && previewId
+      const isQueued = j.status === 'queued' && previewId;
+      const checkCell = isQueued
+        ? `<input type="checkbox" class="row-check" data-select-article="${previewId}" aria-label="Pilih ${esc(j.keyword)}">`
+        : '';
+      const deleteAction = isQueued
         ? `<button type="button" class="btn small danger" data-delete-article="${previewId}" data-delete-keyword="${esc(j.keyword)}">Hapus</button>`
         : '';
       const result = previewId
         ? resultActions(previewId, j.article_wp_link, deleteAction)
         : esc(j.error || '-');
       return `<tr>
+        <td class="col-check">${checkCell}</td>
         <td>${previewId || '-'}</td>
         <td>${esc(j.keyword)}</td>
         <td>${esc(j.website_name || '-')}</td>
@@ -271,7 +354,8 @@ const loaders = {
         <td><span class="badge ${cls}">${label}</span></td>
         <td>${result}</td>
       </tr>`;
-    }).join('') || '<tr><td colspan="6" class="empty-row">Tidak ada keyword pada filter ini</td></tr>';
+    }).join('') || '<tr><td colspan="7" class="empty-row">Tidak ada keyword pada filter ini</td></tr>';
+    syncBulkBar('jobs');
   },
   websites: loadWebsites,
   generate: loadWebsiteOptions,
@@ -498,10 +582,17 @@ function renderPreview(a) {
 
 // ---------- Articles ----------
 async function loadArticles() {
-  $('#article-rows').innerHTML = tableSkeleton(9, 5);
+  $('#article-rows').innerHTML = tableSkeleton(10, 5);
+  syncBulkBar('articles');
   const rows = await api('/articles');
-  $('#article-rows').innerHTML = rows.map(a => `
+  $('#article-rows').innerHTML = rows.map(a => {
+    const isQueued = a.status === 'generated';
+    const checkCell = isQueued
+      ? `<input type="checkbox" class="row-check" data-select-article="${a.id}" aria-label="Pilih ${esc(a.keyword)}">`
+      : '';
+    return `
     <tr>
+      <td class="col-check">${checkCell}</td>
       <td>${a.id}</td><td>${esc(a.keyword)}</td>
       <td>${esc(a.website_name || '-')}</td><td>${esc(formatSchedule(a.scheduled_at))}</td>
       <td>${scoreBadge(a.seo_score)}</td><td>${scoreBadge(a.geo_score)}</td>
@@ -510,10 +601,12 @@ async function loadArticles() {
       <td>${resultActions(a.id, a.wp_link, a.wp_link
         ? `<button class="btn small" data-check-index="${a.id}">Cek index</button>
            <button class="btn small" data-resubmit-index="${a.id}">Kirim ulang</button>`
-        : (a.status === 'generated'
+        : (isQueued
           ? `<button type="button" class="btn small danger" data-delete-article="${a.id}" data-delete-keyword="${esc(a.keyword)}">Hapus</button>`
           : ''))}</td>
-    </tr>`).join('') || '<tr><td colspan="9" class="empty-row">Belum ada artikel</td></tr>';
+    </tr>`;
+  }).join('') || '<tr><td colspan="10" class="empty-row">Belum ada artikel</td></tr>';
+  syncBulkBar('articles');
 }
 
 $('#article-rows').addEventListener('click', async (e) => {
