@@ -330,10 +330,12 @@ const loaders = {
         : j.status === 'failed'
           ? `<span title="${esc(j.error || '')}">Gagal: ${esc(j.error || '-')}</span>`
           : esc(j.error || '-');
-      const statusCell = j.status === 'failed'
-        ? `<span class="badge ${cls}">${label}</span>
-           <button type="button" class="btn small" data-regenerate-job="${j.id}">Re-generate</button>`
-        : `<span class="badge ${cls}">${label}</span>`;
+      const retryButton = j.status === 'failed'
+        ? previewId
+          ? `<button type="button" class="btn small" data-retry-publish-job="${j.id}">Kirim ulang</button>`
+          : `<button type="button" class="btn small" data-regenerate-job="${j.id}">Re-generate</button>`
+        : '';
+      const statusCell = `<span class="badge ${cls}">${label}</span>${retryButton ? ` ${retryButton}` : ''}`;
       return `<tr>
         <td>${previewId || '-'}</td>
         <td>${esc(j.keyword)}</td>
@@ -351,6 +353,24 @@ const loaders = {
 };
 
 document.addEventListener('click', async (e) => {
+  const retryButton = e.target.closest?.('[data-retry-publish-job]');
+  if (retryButton) {
+    const jobId = Number(retryButton.dataset.retryPublishJob);
+    if (!jobId) return;
+    retryButton.disabled = true;
+    retryButton.textContent = 'Mengirim...';
+    try {
+      await api(`/jobs/${jobId}/retry-publish`, { method: 'POST', body: {} });
+      toast('Artikel berhasil dikirim ke WordPress');
+      await loaders.dashboard();
+    } catch (err) {
+      toast(err.message);
+      retryButton.disabled = false;
+      retryButton.textContent = 'Kirim ulang';
+    }
+    return;
+  }
+
   const button = e.target.closest?.('[data-regenerate-job]');
   if (!button) return;
 
@@ -643,6 +663,9 @@ async function loadArticles() {
     const checkCell = isQueued
       ? `<input type="checkbox" class="row-check" data-select-article="${a.id}" aria-label="Pilih ${esc(a.keyword)}">`
       : '';
+    const refreshMetaButton = a.status === 'failed'
+      ? `<button type="button" class="btn small" data-refresh-meta="${a.id}">Perbarui meta</button>`
+      : '';
     return `
     <tr>
       <td class="col-check">${checkCell}</td>
@@ -656,7 +679,7 @@ async function loadArticles() {
            <button class="btn small" data-resubmit-index="${a.id}">Kirim ulang</button>`
         : (isQueued
           ? `<button type="button" class="btn small danger" data-delete-article="${a.id}" data-delete-keyword="${esc(a.keyword)}">Hapus</button>`
-          : ''))}</td>
+          : refreshMetaButton))}</td>
     </tr>`;
   }).join('') || '<tr><td colspan="10" class="empty-row">Belum ada artikel</td></tr>';
   syncArticlesBulkBar();
@@ -684,6 +707,24 @@ $('#article-rows').addEventListener('click', async (e) => {
   }
   btn.disabled = false;
   loadArticles();
+});
+
+document.addEventListener('click', async (e) => {
+  const button = e.target.closest?.('[data-refresh-meta]');
+  if (!button) return;
+  const articleId = Number(button.dataset.refreshMeta);
+  if (!articleId) return;
+  button.disabled = true;
+  button.textContent = 'Memperbarui...';
+  try {
+    await api(`/articles/${articleId}/refresh-meta`, { method: 'POST', body: {} });
+    toast('Meta description berhasil diperbarui');
+    await loadArticles();
+  } catch (err) {
+    toast(err.message);
+    button.disabled = false;
+    button.textContent = 'Perbarui meta';
+  }
 });
 
 // ---------- Startup ----------

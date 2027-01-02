@@ -46,14 +46,25 @@ function validateGeneratedArticle(article) {
 function buildMetaDescription({ keyword, contactName, contactPhone }, target = 150) {
   const kw = String(keyword || '').trim();
   const contact = [String(contactName || '').trim(), String(contactPhone || '').trim()].filter(Boolean).join(' ').trim();
-  if (!contact) return '';
-  const candidates = [
-    `Cari ${kw}? Hubungi ${contact} untuk konsultasi, informasi harga, dan layanan yang tepat. Tim kami siap membantu kebutuhan Anda dengan respon cepat.`,
-    `Butuh ${kw}? Hubungi ${contact} untuk mendapatkan informasi lengkap, konsultasi langsung, dan penawaran sesuai kebutuhan Anda hari ini.`,
-  ];
-  const complete = candidates.find(text => text.length <= target);
+  const candidates = contact
+    ? [
+      `Cari ${kw}? Hubungi ${contact} untuk konsultasi, informasi harga, dan layanan yang tepat. Tim kami siap membantu kebutuhan Anda dengan respon cepat.`,
+      `Butuh ${kw}? Hubungi ${contact} untuk mendapatkan informasi lengkap, konsultasi langsung, dan penawaran sesuai kebutuhan Anda hari ini.`,
+    ]
+    : [
+      `Temukan panduan ${kw} untuk memahami kecerdasan buatan, meningkatkan produktivitas, dan memperkuat strategi pemasaran bisnis Anda.`,
+      `Panduan ${kw} untuk memahami kecerdasan buatan dan menerapkan strategi pemasaran yang efektif bagi bisnis Anda.`,
+    ];
+  const complete = candidates.find(text =>
+    text.length >= 50 &&
+    text.length <= target &&
+    text.toLowerCase().includes(kw.toLowerCase())
+  );
   if (complete) return complete;
-  return `Cari ${kw}? Hubungi ${contact} untuk konsultasi dan informasi lengkap.`;
+  return `Panduan ${kw} untuk memahami kecerdasan buatan dan strategi pemasaran bisnis.`
+    .slice(0, target)
+    .replace(/\s+\S*$/, '')
+    .trim();
 }
 
 async function generateAndSave({ keyword, audience, location, websiteId, contactName, contactPhone }) {
@@ -78,8 +89,7 @@ async function generateAndSave({ keyword, audience, location, websiteId, contact
     faq: Array.isArray(ai.faq) ? ai.faq : [],
   };
   const customMeta = buildMetaDescription({ keyword: kw, contactName, contactPhone }, 150);
-  if (customMeta) article.meta_description = customMeta;
-  article.meta_description = String(article.meta_description || '')
+  article.meta_description = String(customMeta || article.meta_description || '')
     .replace(/\s+/g, ' ')
     .replace(/\.{3,}|…/g, '')
     .trim();
@@ -446,6 +456,36 @@ router.post('/jobs/:id/regenerate', requireAuth, handle(async (req, res) => {
   }
 }));
 
+router.post('/jobs/:id/retry-publish', requireAuth, handle(async (req, res) => {
+  const job = await db.get('SELECT * FROM article_jobs WHERE id=?', [req.params.id]);
+  if (!job) return res.status(404).json({ error: 'Keyword tidak ditemukan' });
+  if (job.status !== 'failed' || !job.generated_article_id) {
+    return res.status(409).json({ error: 'Hanya artikel yang gagal dikirim ke WordPress yang dapat dikirim ulang' });
+  }
+
+  const article = await getArticle(job.generated_article_id);
+  const site = await db.get('SELECT * FROM websites WHERE id=?', [job.website_id]);
+  if (!article || !site) return res.status(404).json({ error: 'Artikel atau website tidak ditemukan' });
+
+  await db.run("UPDATE article_jobs SET status='processing', error=NULL, updated_at=NOW() WHERE id=?", [job.id]);
+  try {
+    await assertNotDuplicate(article, false);
+    const result = await createDraft(site, article, 'publish');
+    if (!result.ok) throw Object.assign(new Error(result.message), { status: result.status });
+
+    await db.run("UPDATE articles SET status='published', wp_post_id=?, wp_link=?, error=NULL, updated_at=NOW() WHERE id=?",
+      [result.id, result.link, article.id]);
+    await db.run("UPDATE article_jobs SET status='published', published_article_id=?, published_at=?, error=NULL, updated_at=NOW() WHERE id=?",
+      [article.id, new Date().toISOString(), job.id]);
+    await indexMonitor.afterPublish({ ...article, website_id: site.id, wp_link: result.link });
+    res.json({ ok: true, job_id: job.id, article_id: article.id, status: 'published' });
+  } catch (err) {
+    await db.run("UPDATE article_jobs SET status='failed', error=?, updated_at=NOW() WHERE id=?", [err.message, job.id]);
+    await db.run("UPDATE articles SET status='failed', error=?, updated_at=NOW() WHERE id=?", [err.message, article.id]);
+    return res.status(err.status || 502).json({ error: err.message, job_id: job.id, status: 'failed' });
+  }
+}));
+
 router.post('/cron/process-scheduled', handle(async (req, res) => {
   const loggedIn = Boolean(readUserId(req));
   if (process.env.CRON_SECRET && !loggedIn) {
@@ -669,6 +709,23 @@ router.post('/articles/:id/draft', requireAuth, handle(async (req, res) => {
     updated_at=NOW() WHERE id=?`,
     [newStatus, result.id, result.link, site.id, row.id]);
   if (publish) await indexMonitor.afterPublish({ ...row, website_id: site.id, wp_link: result.link });
+  res.json(await getArticle(row.id));
+}));
+
+router.post('/articles/:id/refresh-meta', requireAuth, handle(async (req, res) => {
+  const row = await getArticle(req.params.id);
+  if (!row) return res.status(404).json({ error: 'Artikel tidak ditemukan' });
+
+  const metaDescription = buildMetaDescription({
+    keyword: row.keyword,
+    contactName: req.body?.contact_name,
+    contactPhone: req.body?.contact_phone,
+  }, 150);
+  const report = checkArticle({ ...row, meta_description: metaDescription }, row.keyword);
+  await db.run(
+    "UPDATE articles SET meta_description=?, seo_report=?, updated_at=NOW() WHERE id=?",
+    [metaDescription, JSON.stringify(report), row.id]
+  );
   res.json(await getArticle(row.id));
 }));
 
