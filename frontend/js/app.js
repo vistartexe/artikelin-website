@@ -328,14 +328,18 @@ const loaders = {
       const result = previewId
         ? resultActions(previewId, j.article_wp_link)
         : j.status === 'failed'
-          ? `<div class="row-actions"><span title="${esc(j.error || '')}">Gagal</span><button type="button" class="btn small" data-regenerate-job="${j.id}">Re-generate</button></div>`
+          ? `<span title="${esc(j.error || '')}">Gagal: ${esc(j.error || '-')}</span>`
           : esc(j.error || '-');
+      const statusCell = j.status === 'failed'
+        ? `<span class="badge ${cls}">${label}</span>
+           <button type="button" class="btn small" data-regenerate-job="${j.id}">Re-generate</button>`
+        : `<span class="badge ${cls}">${label}</span>`;
       return `<tr>
         <td>${previewId || '-'}</td>
         <td>${esc(j.keyword)}</td>
         <td>${esc(j.website_name || '-')}</td>
         <td>${esc(formatSchedule(j.scheduled_at))}</td>
-        <td><span class="badge ${cls}">${label}</span></td>
+        <td>${statusCell}</td>
         <td>${result}</td>
       </tr>`;
     }).join('') || '<tr><td colspan="6" class="empty-row">Tidak ada keyword pada filter ini</td></tr>';
