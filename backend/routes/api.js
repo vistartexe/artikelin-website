@@ -398,24 +398,52 @@ router.post('/articles/generate-bulk', requireAuth, handle(async (req, res) => {
     const next = await nextAvailableSlot(website_id);
     const iso = next.slot;
 
+    const pending = await db.run(`INSERT INTO article_jobs
+      (website_id, keyword, audience, location, scheduled_at, status)
+      VALUES (?, ?, ?, ?, ?, 'pending')`,
+      [website_id, keyword, audience || null, location || null, iso]);
+    const jobId = pending.lastInsertRowid;
+
     let article;
     try {
+      await db.run("UPDATE article_jobs SET status='processing', error=NULL, updated_at=NOW() WHERE id=?", [jobId]);
       article = await generateAndSave({ keyword, audience, location, websiteId: website_id, contactName: contact_name, contactPhone: contact_phone });
       validateGeneratedArticle(article);
     } catch (err) {
-      // Generate gagal (mis. AI high demand): jangan simpan job/artikel gagal ke Supabase.
-      jobs.push({ keyword, scheduled_at: iso, status: 'failed', error: err.message });
+      await db.run("UPDATE article_jobs SET status='failed', error=?, updated_at=NOW() WHERE id=?", [err.message, jobId]);
+      jobs.push({ id: jobId, keyword, scheduled_at: iso, status: 'failed', error: err.message });
       continue;
     }
 
-    const info = await db.run(`INSERT INTO article_jobs
-      (website_id, keyword, audience, location, scheduled_at, status, generated_article_id)
-      VALUES (?, ?, ?, ?, ?, 'queued', ?)`,
-      [website_id, keyword, audience || null, location || null, iso, article.id]);
-    jobs.push({ id: info.lastInsertRowid, keyword, scheduled_at: iso, status: 'queued', article_id: article.id });
+    await db.run("UPDATE article_jobs SET status='queued', generated_article_id=?, error=NULL, updated_at=NOW() WHERE id=?", [article.id, jobId]);
+    jobs.push({ id: jobId, keyword, scheduled_at: iso, status: 'queued', article_id: article.id });
   }
 
   res.status(201).json({ ok: true, jobs });
+}));
+
+router.post('/jobs/:id/regenerate', requireAuth, handle(async (req, res) => {
+  const job = await db.get('SELECT * FROM article_jobs WHERE id=?', [req.params.id]);
+  if (!job) return res.status(404).json({ error: 'Keyword tidak ditemukan' });
+  if (!['pending', 'failed'].includes(job.status)) {
+    return res.status(409).json({ error: 'Hanya keyword yang belum di-generate atau gagal yang dapat di-generate ulang' });
+  }
+
+  await db.run("UPDATE article_jobs SET status='processing', error=NULL, updated_at=NOW() WHERE id=?", [job.id]);
+  try {
+    const article = await generateAndSave({
+      keyword: job.keyword,
+      audience: job.audience,
+      location: job.location,
+      websiteId: job.website_id,
+    });
+    validateGeneratedArticle(article);
+    await db.run("UPDATE article_jobs SET status='queued', generated_article_id=?, error=NULL, updated_at=NOW() WHERE id=?", [article.id, job.id]);
+    res.status(201).json({ ok: true, job_id: job.id, article_id: article.id, status: 'queued' });
+  } catch (err) {
+    await db.run("UPDATE article_jobs SET status='failed', error=?, updated_at=NOW() WHERE id=?", [err.message, job.id]);
+    return res.status(err.status || 502).json({ error: err.message, job_id: job.id, status: 'failed' });
+  }
 }));
 
 router.post('/cron/process-scheduled', handle(async (req, res) => {

@@ -311,6 +311,7 @@ const loaders = {
     }
     const jobs = await api('/jobs');
     const statusLabel = {
+      pending: ['neutral', 'Belum di-generate'],
       queued: ['pending', 'Menunggu'],
       processing: ['warn', 'Diproses'],
       published: ['ok', 'Terpublish'],
@@ -326,7 +327,9 @@ const loaders = {
       const previewId = j.generated_article_id || j.published_article_id;
       const result = previewId
         ? resultActions(previewId, j.article_wp_link)
-        : esc(j.error || '-');
+        : j.status === 'failed'
+          ? `<div class="row-actions"><span title="${esc(j.error || '')}">Gagal</span><button type="button" class="btn small" data-regenerate-job="${j.id}">Re-generate</button></div>`
+          : esc(j.error || '-');
       return `<tr>
         <td>${previewId || '-'}</td>
         <td>${esc(j.keyword)}</td>
@@ -342,6 +345,25 @@ const loaders = {
   articles: loadArticles,
   settings: loadGscSettings,
 };
+
+document.addEventListener('click', async (e) => {
+  const button = e.target.closest?.('[data-regenerate-job]');
+  if (!button) return;
+
+  const jobId = Number(button.dataset.regenerateJob);
+  if (!jobId) return;
+  button.disabled = true;
+  button.textContent = 'Memproses...';
+  try {
+    await api(`/jobs/${jobId}/regenerate`, { method: 'POST', body: {} });
+    toast('Keyword berhasil di-generate ulang');
+    await loaders.dashboard();
+  } catch (err) {
+    toast(err.message);
+    button.disabled = false;
+    button.textContent = 'Re-generate';
+  }
+});
 
 document.querySelectorAll('.filter-btn').forEach(button => {
   button.addEventListener('click', () => {
