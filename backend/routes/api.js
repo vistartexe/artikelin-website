@@ -67,7 +67,7 @@ function buildMetaDescription({ keyword, contactName, contactPhone }, target = 1
     .trim();
 }
 
-async function generateAndSave({ keyword, audience, location, websiteId, contactName, contactPhone }) {
+async function generateAndSave({ keyword, audience, location, websiteId, contactName, contactPhone, metaDescriptionOverride }) {
   const kw = String(keyword).trim();
   const site = websiteId ? await db.get('SELECT * FROM websites WHERE id = ?', [websiteId]) : null;
   let siteHost = '';
@@ -89,7 +89,7 @@ async function generateAndSave({ keyword, audience, location, websiteId, contact
     faq: Array.isArray(ai.faq) ? ai.faq : [],
   };
   const customMeta = buildMetaDescription({ keyword: kw, contactName, contactPhone }, 150);
-  article.meta_description = String(customMeta || article.meta_description || '')
+  article.meta_description = String(metaDescriptionOverride || customMeta || article.meta_description || '')
     .replace(/\s+/g, ' ')
     .replace(/\.{3,}|…/g, '')
     .trim();
@@ -441,11 +441,15 @@ router.post('/jobs/:id/regenerate', requireAuth, handle(async (req, res) => {
 
   await db.run("UPDATE article_jobs SET status='processing', error=NULL, updated_at=NOW() WHERE id=?", [job.id]);
   try {
+    const previousArticle = job.generated_article_id
+      ? await getArticle(job.generated_article_id)
+      : null;
     const article = await generateAndSave({
       keyword: job.keyword,
       audience: job.audience,
       location: job.location,
       websiteId: job.website_id,
+      metaDescriptionOverride: previousArticle?.meta_description,
     });
     validateGeneratedArticle(article);
     await db.run("UPDATE article_jobs SET status='queued', generated_article_id=?, error=NULL, updated_at=NOW() WHERE id=?", [article.id, job.id]);
@@ -718,8 +722,6 @@ router.post('/articles/:id/refresh-meta', requireAuth, handle(async (req, res) =
 
   const metaDescription = buildMetaDescription({
     keyword: row.keyword,
-    contactName: req.body?.contact_name,
-    contactPhone: req.body?.contact_phone,
   }, 150);
   const report = checkArticle({ ...row, meta_description: metaDescription }, row.keyword);
   await db.run(
