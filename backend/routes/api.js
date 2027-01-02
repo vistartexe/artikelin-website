@@ -373,6 +373,9 @@ router.post('/articles/generate-bulk', requireAuth, handle(async (req, res) => {
     .filter(Boolean)
     .filter((k, i, arr) => arr.findIndex(v => v.toLowerCase().replace(/\s+/g, ' ') === k.toLowerCase().replace(/\s+/g, ' ')) === i);
   if (!list.length) return res.status(400).json({ error: 'Masukkan minimal satu kata kunci' });
+  if (list.length > 5) {
+    return res.status(400).json({ error: 'Satu batch maksimal 5 keyword' });
+  }
   if (!website_id) return res.status(400).json({ error: 'Pilih website tujuan' });
 
   const normalized = k => k.toLowerCase().replace(/\s+/g, ' ').trim();

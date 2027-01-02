@@ -513,33 +513,80 @@ async function loadWebsiteOptions() {
 }
 
 // ---------- Generate ----------
+const GENERATION_BATCH_SIZE = 5;
+const GENERATION_BATCH_GAP_MS = 30 * 1000;
+
+function splitIntoBatches(items, size) {
+  const batches = [];
+  for (let i = 0; i < items.length; i += size) {
+    batches.push(items.slice(i, i + size));
+  }
+  return batches;
+}
+
+function waitWithCountdown(ms, message) {
+  return new Promise(resolve => {
+    const startedAt = Date.now();
+    const timer = setInterval(() => {
+      const remainingSeconds = Math.max(0, Math.ceil((ms - (Date.now() - startedAt)) / 1000));
+      $('#generate-msg').textContent = `${message} Jeda ${remainingSeconds} detik...`;
+      if (remainingSeconds === 0) {
+        clearInterval(timer);
+        resolve();
+      }
+    }, 250);
+  });
+}
+
 $('#generate-form').addEventListener('submit', async (e) => {
   e.preventDefault();
   const btn = e.target.querySelector('button[type=submit]');
   const f = Object.fromEntries(new FormData(e.target));
+  const keywords = String(f.keywords || '')
+    .split(/\r?\n|,/)
+    .map(k => k.trim())
+    .filter(Boolean);
+  const batches = splitIntoBatches(keywords, GENERATION_BATCH_SIZE);
   btn.disabled = true;
-  $('#generate-msg').textContent = 'Menjadwalkan keyword...';
+  $('#generate-msg').textContent = 'Menyiapkan batch keyword...';
+
+  let processed = 0;
+  let failed = 0;
   try {
     const nowWib = new Date(Date.now() + 7 * 60 * 60 * 1000).toISOString().slice(0, 10);
-    const r = await api('/articles/generate-bulk', {
-      method: 'POST',
-      body: {
-        keywords: f.keywords,
-        contact_name: f.contact_name,
-        contact_phone: f.contact_phone,
-        audience: f.audience,
-        location: f.location,
-        website_id: Number(f.website_id) || null,
-        mode: f.mode,
-        date: nowWib,
-      },
-    });
-    const jobs = r.jobs || [];
-    $('#generate-msg').textContent = `${jobs.length} keyword masuk antrian posting. Gap acak 2–4 jam, maksimal 3 artikel/hari.`;
+    for (let i = 0; i < batches.length; i++) {
+      const batchNumber = i + 1;
+      $('#generate-msg').textContent = `Memproses batch ${batchNumber}/${batches.length} (${batches[i].length} keyword)...`;
+      const r = await api('/articles/generate-bulk', {
+        method: 'POST',
+        body: {
+          keywords: batches[i].join('\n'),
+          contact_name: f.contact_name,
+          contact_phone: f.contact_phone,
+          audience: f.audience,
+          location: f.location,
+          website_id: Number(f.website_id) || null,
+          mode: f.mode,
+          date: nowWib,
+        },
+      });
+      const jobs = r.jobs || [];
+      processed += jobs.length;
+      failed += jobs.filter(job => job.status === 'failed').length;
+
+      if (i < batches.length - 1) {
+        await waitWithCountdown(GENERATION_BATCH_GAP_MS, `Batch ${batchNumber}/${batches.length} selesai.`);
+      }
+    }
+
+    $('#generate-msg').textContent =
+      `Selesai: ${processed} keyword diproses${failed ? `, ${failed} gagal` : ''}. ` +
+      'Jadwal posting menggunakan gap acak 2–4 jam, maksimal 3 artikel/hari.';
     await loaders.dashboard();
     loadArticles();
   } catch (err) {
-    $('#generate-msg').textContent = err.message;
+    $('#generate-msg').textContent =
+      `Berhenti setelah ${processed} keyword diproses: ${err.message}`;
   } finally {
     btn.disabled = false;
   }
